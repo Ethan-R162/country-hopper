@@ -32,17 +32,46 @@ python compare_markets.py              # how many fares each market returns
 ```
 
 Put your own countries in `visited.py` first, and adjust the daily costs in `costs.csv`.
+`AVOID` in `visited.py` (Russia and Belarus by default) lists countries that are never suggested.
+
+`explore.py`, `stopover_finder.py` and `maximizer.py` take `--ignore-visited`, which treats
+only DK and SE as visited, to show what a typical new user would see.
 
 Every script that calls the API takes `--dry-run` (print the planned calls, make none)
-and `--refresh` (don't skip calls made in the last 3 days). `stopover_finder.py` and
+and `--refresh` (don't skip recently made calls; see "Running it every day"). `stopover_finder.py` and
 `maximizer.py` also take `--no-fetch` (use only what's already in `data.db`).
 
 Stopover finder options: `--months 2027-03 2027-04`, `--max-extra 60` (€ above direct),
-`--min-hours 24 --max-hours 72` (how long you stay in the hub), `--max-hubs 10`.
+`--min-hours 24 --max-hours 72` (how long you stay in the hub), `--max-hubs 10`,
+`--max-flight-hours 12` (drop any leg longer than this, connections included).
 
 Maximizer options: `--start 2027-02-01 --end 2027-05-31`, `--min-nights 2 --max-nights 4`,
-`--blocked 2027-03-15:2027-03-22` (dates to avoid), `--max-countries 15`
-and `--cities-per-country 2` (how many routes to fetch calendars for).
+`--blocked 2027-03-15:2027-03-22` (dates to avoid), `--max-flight-hours 12`, `--max-countries 15`
+and `--cities-per-country 2` (how many routes to fetch calendars for). It prints which countries
+had no row in `costs.csv` and used the €60/day default.
+
+## Running it every day
+
+Cached prices change daily, and the cache fills in as people search, so fetching once a day
+keeps the data fresh. `fetch_data.py` is safe to run as often as you like:
+
+- **Nothing is deleted.** New fares are added; a fare for the same flight updates its price.
+  Flights that have already departed stay in `data.db`, and the scripts ignore them.
+- **Next 2 months: refetched daily.** Calls for those months are skipped only if they were
+  made in the last 20 hours, so a daily run always refreshes them.
+- **Later months: every 3 days.** Their prices change slowly.
+- **Reference data (countries, cities, airports): once a week.**
+- Past months in `MONTHS` are skipped. Add new months to `MONTHS` as time goes on.
+- `--dry-run` shows what a run would fetch; `--refresh` refetches everything.
+
+On Windows, schedule it with Task Scheduler (runs every day at 07:00):
+
+```
+schtasks /create /tn "Country Hopper fetch" /sc daily /st 07:00 /tr "cmd /c cd /d C:\dev\country-hopper && .venv\Scripts\python.exe fetch_data.py >> fetch.log 2>&1"
+```
+
+To refresh the route calendars as well, add `stopover_finder.py <city>` or
+`maximizer.py --budget 3000` to the same command: they follow the same skip rules.
 
 ## Files
 
@@ -62,7 +91,7 @@ and `--cities-per-country 2` (how many routes to fetch calendars for).
   The stopover finder and maximizer fetch these for the routes they need.
 - The cache only holds what people have searched recently, so the next month or two are
   much fuller than months further ahead.
-- Every call is recorded in the `fetch_log` table and skipped for 3 days afterwards.
+- Every call is recorded in the `fetch_log` table, which is how recent calls get skipped.
 
 ## Next steps
 

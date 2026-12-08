@@ -16,6 +16,7 @@ Examples
     python maximizer.py --budget 3000
     python maximizer.py --budget 1500 --start 2027-02-01 --end 2027-05-31 --min-nights 2 --max-nights 3
     python maximizer.py --budget 3000 --blocked 2027-03-15:2027-03-22 2027-05-20:2027-06-05
+    python maximizer.py --budget 1500 --ignore-visited --no-fetch   # a typical user's plan
 """
 
 import argparse
@@ -28,13 +29,13 @@ from datetime import date, datetime, timedelta
 from ortools.sat.python import cp_model
 
 from fetch_data import CALENDAR_MARKET, DB_PATH, ORIGINS, create_tables, months_between, run_calls
-from visited import VISITED
+from visited import is_new, visited_set
 
 DEFAULT_DAILY_EUR = 60  # used when a country isn't in costs.csv
 CANDIDATES_PER_COUNTRY = 40  # keeps the problem small without losing good options
 
 
-def pick_cities(conn, max_countries, cities_per_country):
+def pick_cities(conn, max_countries, cities_per_country, visited):
     """The cheapest few cities in each new country we can reach from home.
 
     Returns a list of (city code, home airport it's cheapest from), for at most
@@ -44,7 +45,7 @@ def pick_cities(conn, max_countries, cities_per_country):
     rows = conn.execute(
         f"""SELECT f.destination, p.country_code, f.origin_airport, MIN(f.price) AS price
             FROM fares f JOIN places p ON p.code = f.destination
-            WHERE f.origin_airport IN ({o})
+            WHERE f.origin_airport IN ({o}) AND f.departure_at >= date('now')
             GROUP BY f.destination, f.origin_airport
             ORDER BY price""",
         ORIGINS,
@@ -53,7 +54,7 @@ def pick_cities(conn, max_countries, cities_per_country):
     cities = defaultdict(list)  # country -> [(city, home)], cheapest first
     seen = set()
     for city, country, home, price in rows:
-        if not country or country in VISITED or city in seen:
+        if not is_new(country, visited) or city in seen:
             continue
         seen.add(city)  # rows are sorted by price, so the first home seen is the cheapest
         cities[country].append((city, home))
@@ -67,7 +68,7 @@ def pick_cities(conn, max_countries, cities_per_country):
 
 def fetch_round_trip_calendars(conn, args):
     """Calendars for home -> city and city -> home, for the cities worth considering."""
-    cities = pick_cities(conn, args.max_countries, args.cities_per_country)
+    cities = pick_cities(conn, args.max_countries, args.cities_per_country, visited_set(args.ignore_visited))
     months = months_between(args.start, args.end)
     print(f"Calendars for {len(cities)} cities: {', '.join(c for c, _ in cities) or 'none'}")
     calls = []
@@ -87,25 +88,30 @@ def parse_time(s):
     return datetime.fromisoformat(s)  # handles the +01:00 offsets
 
 
-def load_legs(conn):
-    """Outbound legs (home -> X) and return legs (X -> home), with X's country."""
+def load_legs(conn, max_minutes):
+    """Outbound legs (home -> X) and return legs (X -> home), with X's country.
+
+    Skips flights that already departed, and legs longer than max_minutes door to
+    door (connections included). A leg with unknown duration is kept.
+    """
     o = ",".join("?" * len(ORIGINS))
+    keep = "AND f.departure_at >= date('now') AND COALESCE(f.duration, 0) <= ?"
     outbound = conn.execute(
         f"""SELECT f.destination, p.country_code, f.departure_at, f.duration, f.price, f.origin_airport, f.link
             FROM fares f JOIN places p ON p.code = f.destination
-            WHERE f.origin_airport IN ({o}) OR f.origin IN ({o})""",
-        ORIGINS + ORIGINS,
+            WHERE (f.origin_airport IN ({o}) OR f.origin IN ({o})) {keep}""",
+        (*ORIGINS, *ORIGINS, max_minutes),
     ).fetchall()
     back = conn.execute(
         f"""SELECT f.origin, f.departure_at, f.duration, f.price, f.destination_airport, f.link
             FROM fares f
-            WHERE f.destination_airport IN ({o}) OR f.destination IN ({o})""",
-        ORIGINS + ORIGINS,
+            WHERE (f.destination_airport IN ({o}) OR f.destination IN ({o})) {keep}""",
+        (*ORIGINS, *ORIGINS, max_minutes),
     ).fetchall()
     return outbound, back
 
 
-def build_candidates(outbound, back, args, daily_costs, blocked):
+def build_candidates(outbound, back, args, daily_costs, blocked, visited):
     """Pair each outbound flight with return flights that fit the stay length."""
     # Index return legs by the city they leave from, sorted by departure time.
     returns = defaultdict(list)
@@ -118,7 +124,7 @@ def build_candidates(outbound, back, args, daily_costs, blocked):
     best = {}  # (city, outbound date, return date) -> cheapest candidate
 
     for city, country, dep, dur, price, home, link in outbound:
-        if not country or country in VISITED or city not in returns:
+        if not is_new(country, visited) or city not in returns:
             continue
         out_dep = parse_time(dep)
         arrive = out_dep + timedelta(minutes=dur or 0)
@@ -226,6 +232,9 @@ def main():
     p.add_argument("--max-trips", type=int, default=0, help="0 = no limit")
     p.add_argument("--blocked", nargs="*", help="date ranges to avoid, e.g. 2027-03-15:2027-03-22")
     p.add_argument("--time-limit", type=float, default=30, help="solver seconds")
+    p.add_argument("--max-flight-hours", type=float, default=12,
+                   help="drop flights longer than this, connections included")
+    p.add_argument("--ignore-visited", action="store_true", help="treat only DK and SE as visited")
     p.add_argument("--max-countries", type=int, default=15, help="countries to fetch calendars for")
     p.add_argument("--cities-per-country", type=int, default=2)
     p.add_argument("--no-fetch", action="store_true", help="use data already in data.db")
@@ -240,12 +249,17 @@ def main():
         if args.dry_run:
             conn.close()
             return
-    outbound, back = load_legs(conn)
+    outbound, back = load_legs(conn, args.max_flight_hours * 60)
     conn.close()
 
-    candidates = build_candidates(outbound, back, args, load_daily_costs(), parse_blocked(args.blocked))
-    countries = len({c["country"] for c in candidates})
-    print(f"{len(candidates)} candidate trips covering {countries} new countries")
+    daily_costs = load_daily_costs()
+    candidates = build_candidates(outbound, back, args, daily_costs, parse_blocked(args.blocked),
+                                  visited_set(args.ignore_visited))
+    countries = {c["country"] for c in candidates}
+    print(f"{len(candidates)} candidate trips covering {len(countries)} new countries")
+    defaulted = sorted(countries - set(daily_costs))
+    if defaulted:
+        print(f"No row in costs.csv, so used the €{DEFAULT_DAILY_EUR}/day default for: {', '.join(defaulted)}")
     if not candidates:
         print("No round trips found. Check that fetch_data.py pulled return fares (fares INTO CPH/MMX).")
         return

@@ -29,6 +29,7 @@ Personal notes live in a git-ignored local file (not in the public repo).
 - Prices are cached estimates: always label them that way in anything users see.
 - Separate-ticket routes must always show a clear risk warning.
 - A "country" = one ISO 3166-1 alpha-2 code (plus XK for Kosovo). Territories with their own code (FO, GL, GI, HK, PR, ...) count as separate from their sovereign state.
+- Never suggest countries in `AVOID` (visited.py; RU and BY by default). All scripts use `is_new()` from visited.py.
 
 ## Files
 - `fetch_data.py` — pulls reference data and cached fares into `data.db`

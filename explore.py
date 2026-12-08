@@ -3,12 +3,14 @@
 
 Run after fetch_data.py:
     python explore.py
+    python explore.py --ignore-visited   # what a typical user (only DK/SE visited) would see
 """
 
+import argparse
 import sqlite3
 
 from fetch_data import DB_PATH, ORIGINS
-from visited import VISITED
+from visited import is_new, visited_set
 
 ph = ",".join("?" * len(ORIGINS))  # "?,?" placeholders for the origin list
 
@@ -25,7 +27,8 @@ SELECT
 FROM fares f
 JOIN places p         ON p.code = f.destination
 LEFT JOIN countries c ON c.code = p.country_code
-WHERE f.origin_airport IN ({ph}) OR f.origin IN ({ph})
+WHERE (f.origin_airport IN ({ph}) OR f.origin IN ({ph}))
+  AND f.departure_at >= date('now')     -- old fares are kept in the table; skip departed ones
 GROUP BY p.country_code
 ORDER BY cheapest
 """
@@ -37,11 +40,16 @@ ORDER BY cheapest
 
 
 def main():
+    parser = argparse.ArgumentParser(description="Cheapest new countries from home.")
+    parser.add_argument("--ignore-visited", action="store_true", help="treat only DK and SE as visited")
+    args = parser.parse_args()
+    visited = visited_set(args.ignore_visited)
+
     conn = sqlite3.connect(DB_PATH)
     rows = conn.execute(QUERY, ORIGINS + ORIGINS).fetchall()
     conn.close()
 
-    new = [r for r in rows if r[0] and r[0] not in VISITED]
+    new = [r for r in rows if is_new(r[0], visited)]
     print(f"{len(new)} new countries reachable ({len(rows)} countries in the data)\n")
     print(f"{'Country':<24}{'From':<6}{'To':<22}{'Est. price*':>12}  {'Date':<12}Stops")
     for country, name, price, origin, dest, place, dep, transfers in new[:40]:

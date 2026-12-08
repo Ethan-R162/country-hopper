@@ -16,6 +16,7 @@ Examples:
     python stopover_finder.py ATH --dry-run                  # count API calls, make none
     python stopover_finder.py ATH --months 2027-03 2027-04 --max-extra 60
     python stopover_finder.py LIS --min-hours 24 --max-hours 72 --no-fetch
+    python stopover_finder.py ATH --max-flight-hours 8 --ignore-visited
 
 Use city codes for the destination (ATH, LIS, ROM, MIL, LON...).
 """
@@ -23,13 +24,14 @@ Use city codes for the destination (ATH, LIS, ROM, MIL, LON...).
 import argparse
 import sqlite3
 
-from fetch_data import CALENDAR_MARKET, DB_PATH, MARKETS, MONTHS, ORIGINS, create_tables, run_calls
-from visited import VISITED
+from fetch_data import (CALENDAR_MARKET, DB_PATH, MARKETS, ORIGINS, create_tables, run_calls,
+                        upcoming_months)
+from visited import is_new, visited_set
 
 AVIASALES = "https://www.aviasales.com"  # fares' `link` is relative to this site
 
 
-def pick_hubs(conn, destination, dest_country, max_hubs):
+def pick_hubs(conn, destination, dest_country, max_hubs, visited):
     """Hubs in new countries that we can reach from home, best candidates first.
 
     Returns a list of (hub city code, [home airports that fly there]).
@@ -40,7 +42,7 @@ def pick_hubs(conn, destination, dest_country, max_hubs):
     rows = conn.execute(
         f"""SELECT f.destination, p.country_code, f.origin_airport, MIN(f.price)
             FROM fares f JOIN places p ON p.code = f.destination
-            WHERE f.origin_airport IN ({o})
+            WHERE f.origin_airport IN ({o}) AND f.departure_at >= date('now')
             GROUP BY f.destination, f.origin_airport""",
         ORIGINS,
     ).fetchall()
@@ -51,7 +53,7 @@ def pick_hubs(conn, destination, dest_country, max_hubs):
 
     homes, cheapest = {}, {}
     for hub, country, home, price in rows:
-        if not country or country in VISITED or country == dest_country or hub == destination:
+        if not is_new(country, visited) or country == dest_country or hub == destination:
             continue
         homes.setdefault(hub, []).append(home)
         cheapest[hub] = min(price, cheapest.get(hub, price))
@@ -60,13 +62,13 @@ def pick_hubs(conn, destination, dest_country, max_hubs):
     return [(hub, homes[hub]) for hub in order[:max_hubs]]
 
 
-def fetch_for_destination(conn, destination, dest_country, months, max_hubs, dry_run, refresh):
+def fetch_for_destination(conn, destination, dest_country, months, max_hubs, visited, dry_run, refresh):
     """Step 1: fares into C. Step 2: calendars for the legs that matter."""
     print(f"Step 1: fares from everywhere into {destination}")
     run_calls(conn, [("dates", None, destination, m, mk) for mk in MARKETS for m in months],
               dry_run=dry_run, refresh=refresh)
 
-    hubs = pick_hubs(conn, destination, dest_country, max_hubs)
+    hubs = pick_hubs(conn, destination, dest_country, max_hubs, visited)
     print(f"\nStep 2: calendars for {len(hubs)} hubs in new countries: {', '.join(h for h, _ in hubs) or 'none'}")
     calls = []
     for month in months:
@@ -79,22 +81,30 @@ def fetch_for_destination(conn, destination, dest_country, months, max_hubs, dry
     run_calls(conn, calls, dry_run=dry_run, refresh=refresh)
 
 
-def cheapest_direct(conn, destination, months):
-    """Cheapest home -> destination fare in the window: the baseline to beat."""
+def cheapest_direct(conn, destination, months, max_minutes):
+    """Cheapest home -> destination fare in the window: the baseline to beat.
+
+    Uses the same flight-time limit as the stopover legs, so it's a fair comparison.
+    """
     o = ",".join("?" * len(ORIGINS))
     m = ",".join("?" * len(months))
     row = conn.execute(
         f"""SELECT MIN(price) FROM fares
             WHERE (origin_airport IN ({o}) OR origin IN ({o}))
               AND (destination = ? OR destination_airport = ?)
-              AND substr(departure_at, 1, 7) IN ({m})""",
-        (*ORIGINS, *ORIGINS, destination, destination, *months),
+              AND substr(departure_at, 1, 7) IN ({m})
+              AND departure_at >= date('now')
+              AND COALESCE(duration, 0) <= ?""",
+        (*ORIGINS, *ORIGINS, destination, destination, *months, max_minutes),
     ).fetchone()
     return row[0]
 
 
-def find_stopovers(conn, destination, months, min_hours, max_hours):
+def find_stopovers(conn, destination, months, min_hours, max_hours, max_minutes):
     """Every home -> B -> destination pair where the stay in B fits the window.
+
+    Legs taking longer than max_minutes door to door (connections included) are
+    dropped, and so are flights that have already departed.
 
     julianday() turns a timestamp into a number of days, so subtracting two of
     them gives a gap in days; times 24 gives hours. SQLite understands the
@@ -111,6 +121,8 @@ def find_stopovers(conn, destination, months, min_hours, max_hours):
                    julianday(f.departure_at) + COALESCE(f.duration, 0) / 1440.0 AS arr_jd
             FROM fares f
             JOIN places p ON p.code = f.destination
+            WHERE COALESCE(f.duration, 0) <= ?          -- unknown duration: keep
+              AND f.departure_at >= date('now')
         )
         SELECT
             l1.destination                  AS hub,
@@ -137,7 +149,8 @@ def find_stopovers(conn, destination, months, min_hours, max_hours):
           AND (l2.dep_jd - l1.arr_jd) * 24 BETWEEN ? AND ?
         ORDER BY total
     """
-    params = (*ORIGINS, *ORIGINS, destination, destination, destination, *months, min_hours, max_hours)
+    params = (max_minutes, *ORIGINS, *ORIGINS, destination, destination, destination, *months,
+              min_hours, max_hours)
     conn.row_factory = sqlite3.Row
     return conn.execute(query, params).fetchall()
 
@@ -150,38 +163,43 @@ def country_of(conn, code):
 def main():
     parser = argparse.ArgumentParser(description="Find new countries to add as a stopover.")
     parser.add_argument("destination", help="city code you're going to, e.g. ATH")
-    parser.add_argument("--months", nargs="+", default=MONTHS, help="e.g. 2027-03 2027-04")
+    parser.add_argument("--months", nargs="+", default=upcoming_months(), help="e.g. 2027-03 2027-04")
     parser.add_argument("--max-extra", type=float, default=40, help="max € above the cheapest direct fare")
     parser.add_argument("--min-hours", type=float, default=20, help="shortest stay in the hub")
     parser.add_argument("--max-hours", type=float, default=96, help="longest stay in the hub")
     parser.add_argument("--top", type=int, default=15)
     parser.add_argument("--max-hubs", type=int, default=10, help="hubs to fetch calendars for")
+    parser.add_argument("--max-flight-hours", type=float, default=12,
+                        help="drop legs longer than this, connections included")
+    parser.add_argument("--ignore-visited", action="store_true", help="treat only DK and SE as visited")
     parser.add_argument("--no-fetch", action="store_true", help="use data already in data.db")
     parser.add_argument("--dry-run", action="store_true", help="print planned API calls, make none")
     parser.add_argument("--refresh", action="store_true", help="don't skip recently fetched routes")
     args = parser.parse_args()
     dest = args.destination.upper()
+    visited = visited_set(args.ignore_visited)
+    max_minutes = args.max_flight_hours * 60
 
     conn = sqlite3.connect(DB_PATH)
     create_tables(conn)
     dest_country = country_of(conn, dest)
     if not args.no_fetch:
-        fetch_for_destination(conn, dest, dest_country, args.months, args.max_hubs,
+        fetch_for_destination(conn, dest, dest_country, args.months, args.max_hubs, visited,
                               args.dry_run, args.refresh)
         if args.dry_run:
             conn.close()
             return
 
-    direct = cheapest_direct(conn, dest, args.months)
-    pairs = find_stopovers(conn, dest, args.months, args.min_hours, args.max_hours)
+    direct = cheapest_direct(conn, dest, args.months, max_minutes)
+    pairs = find_stopovers(conn, dest, args.months, args.min_hours, args.max_hours, max_minutes)
     conn.close()
 
-    # Keep only new countries (not visited, not the destination's own country),
+    # Keep only new countries (not visited, not avoided, not the destination's own country),
     # and only the cheapest option per country. Rows arrive sorted by total.
     best = {}
     for r in pairs:
         country = r["hub_country"]
-        if not country or country in VISITED or country == dest_country:
+        if not is_new(country, visited) or country == dest_country:
             continue
         if country not in best:
             best[country] = r

@@ -11,3 +11,24 @@ count as their parent: the Canary Islands are Spain (ES). Kosovo uses XK.
 """
 
 VISITED = {"DK", "SE"}
+
+# Countries never suggested, even if you haven't been: flights from the EU need
+# connections through third countries, and visa / travel-advisory issues apply.
+AVOID = {
+    "RU",  # Russia
+    "BY",  # Belarus
+}
+
+# --ignore-visited pretends you've only been to your home countries, to show what
+# a typical new user would see.
+TYPICAL_VISITED = {"DK", "SE"}
+
+
+def visited_set(ignore_visited=False):
+    """The visited list a script should use."""
+    return TYPICAL_VISITED if ignore_visited else VISITED
+
+
+def is_new(country, visited):
+    """True if `country` counts as a new country to suggest."""
+    return bool(country) and country not in visited and country not in AVOID

@@ -4,7 +4,12 @@ Pull reference data and cached fares into a local SQLite database.
 Run it like this (from this folder):
     python fetch_data.py              # fetch outbound + return fares for every market
     python fetch_data.py --dry-run    # only print the API calls it would make
-    python fetch_data.py --refresh    # ignore the 3-day "fetched recently" skip
+    python fetch_data.py --refresh    # ignore the "fetched recently" skip
+
+Safe to run every day (see README): old fares are never deleted, the next
+NEAR_MONTHS months are refetched once a day, later months every FRESH_DAYS days,
+and reference data once a week. Fares whose departure has passed stay in the
+table; the other scripts simply ignore them.
 
 Your token is read from the TRAVELPAYOUTS_TOKEN environment variable,
 or from a .env file in this folder (TRAVELPAYOUTS_TOKEN=...).
@@ -35,7 +40,7 @@ except ImportError:
 TOKEN = os.environ.get("TRAVELPAYOUTS_TOKEN")
 DB_PATH = "data.db"
 ORIGINS = ("CPH", "MMX")  # Copenhagen, Malmö (airport codes)
-MONTHS = ["2027-01", "2027-02", "2027-03", "2027-04", "2027-05", "2027-06"]
+MONTHS = ["2027-01", "2027-02", "2027-03", "2027-04", "2027-05", "2027-06"]  # past months are skipped
 CURRENCY = "eur"
 # The cache is split by "market" (which country's users did the searches).
 # Fares from every market listed are merged into one table; the PRIMARY KEY stops
@@ -45,7 +50,10 @@ CURRENCY = "eur"
 MARKETS = ["dk"]
 # Route calendars (one call per route per month) use just one market to keep calls down.
 CALENDAR_MARKET = "dk"
-FRESH_DAYS = 3        # skip a call made less than this many days ago
+FRESH_DAYS = 3        # skip a call made less than this many days ago...
+NEAR_MONTHS = 2       # ...except for the next 2 months, where prices change fastest:
+NEAR_HOURS = 20       # those are skipped only if fetched in the last 20 hours (so daily runs refetch them)
+REFERENCE_DAYS = 7    # reload countries/cities/airports at most once a week
 SLEEP_SECONDS = 0.5   # pause between API requests
 # -------------------------------------------------------
 
@@ -128,6 +136,7 @@ def load_reference_data(conn):
         [(a["code"], a.get("name"), a.get("country_code")) for a in airports],
     )
     print(f"Reference data: {len(countries)} countries, {len(cities)} cities, {len(airports)} airports")
+    return len(cities) + len(airports)
 
 
 def save_fares(conn, rows, currency):
@@ -168,7 +177,7 @@ def log_fetch(conn, kind, origin, destination, month, market, n_fares):
 
 
 def recently_fetched(conn, kind, origin, destination, month, market, days=FRESH_DAYS):
-    """True if this exact call was made less than `days` days ago."""
+    """True if this exact call was made less than `days` days ago (can be a fraction)."""
     row = conn.execute(
         """SELECT fetched_at FROM fetch_log
            WHERE kind = ? AND origin = ? AND destination = ? AND month = ? AND market = ?""",
@@ -256,16 +265,34 @@ def describe(call):
     return f"{kind:<8} {origin or ANY:>3} -> {destination or ANY:<3}  {month}  market={market}"
 
 
-def run_calls(conn, calls, dry_run=False, refresh=False):
-    """Make the planned API calls, skipping any made in the last FRESH_DAYS days.
+def upcoming_months():
+    """MONTHS without the ones that are already over."""
+    this_month = datetime.now().strftime("%Y-%m")
+    return [m for m in MONTHS if m >= this_month]
 
+
+def near_months():
+    """The next NEAR_MONTHS months we fetch: refreshed daily instead of every few days."""
+    return set(upcoming_months()[:NEAR_MONTHS])
+
+
+def max_age_days(month):
+    """How old a call for `month` may be before we make it again."""
+    return NEAR_HOURS / 24 if month in near_months() else FRESH_DAYS
+
+
+def run_calls(conn, calls, dry_run=False, refresh=False):
+    """Make the planned API calls, skipping any made recently.
+
+    "Recently" = the last NEAR_HOURS hours for the next NEAR_MONTHS months,
+    the last FRESH_DAYS days for later months. With refresh, skip nothing.
     With dry_run, just print what would happen. Returns the number of fares fetched.
     """
     calls = list(dict.fromkeys(calls))  # drop exact duplicates, keep order
-    todo = [c for c in calls if refresh or not recently_fetched(conn, *c)]
+    todo = [c for c in calls if refresh or not recently_fetched(conn, *c, days=max_age_days(c[3]))]
     skipped = len(calls) - len(todo)
     minutes = len(todo) * (SLEEP_SECONDS + 0.7) / 60  # rough: pause + response time
-    print(f"API calls: {len(calls)} planned, {skipped} skipped (fetched in the last {FRESH_DAYS} days), "
+    print(f"API calls: {len(calls)} planned, {skipped} skipped (fetched recently), "
           f"{len(todo)} to make (~{minutes:.1f} min)")
 
     if dry_run:
@@ -310,21 +337,27 @@ def require_token():
 def main():
     parser = argparse.ArgumentParser(description="Fetch reference data and cached fares into data.db.")
     parser.add_argument("--dry-run", action="store_true", help="print planned API calls, make none")
-    parser.add_argument("--refresh", action="store_true", help=f"don't skip calls from the last {FRESH_DAYS} days")
+    parser.add_argument("--refresh", action="store_true", help="don't skip recently made calls")
     args = parser.parse_args()
 
     conn = sqlite3.connect(DB_PATH)
     create_tables(conn)
-    if not args.dry_run:
-        load_reference_data(conn)
+    reference_due = args.refresh or not recently_fetched(conn, "reference", None, None, "-", "-",
+                                                         days=REFERENCE_DAYS)
+    if args.dry_run:
+        print(f"Reference data: {'would reload' if reference_due else 'up to date'}")
+    elif reference_due:
+        n = load_reference_data(conn)
+        log_fetch(conn, "reference", None, None, "-", "-", n)
         conn.commit()
 
     # For each home airport: fares OUT to everywhere, then fares BACK from everywhere
-    # (the maximizer needs both to build round trips).
+    # (the maximizer needs both to build round trips). Nothing is deleted: new fares
+    # are added, and a fare for the same flight replaces the old price.
     calls = []
     for market in MARKETS:
         for home in ORIGINS:
-            for month in MONTHS:
+            for month in upcoming_months():
                 calls.append(("dates", home, None, month, market))
                 calls.append(("dates", None, home, month, market))
 

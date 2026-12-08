@@ -18,7 +18,7 @@ import time
 
 from fetch_data import (DB_PATH, MONTHS, ORIGINS, SLEEP_SECONDS, create_tables, describe,
                         fetch_fares, require_token)
-from visited import VISITED
+from visited import VISITED, is_new
 
 MARKETS_TO_TEST = ["dk", "se", "no", "gb", "de", "us"]
 
@@ -73,13 +73,13 @@ def main():
     for market, r in results.items():
         others = set().union(*(o["keys"] for m, o in results.items() if m != market))
         only_here = len(r["keys"] - others)
-        new = len(r["countries"] - VISITED)
+        new = sum(is_new(c, VISITED) for c in r["countries"])
         err = f"  ({r['errors']} errors)" if r["errors"] else ""
         print(f"{market:<8}{len(r['keys']):>7}{len(r['dests']):>7}{len(r['countries']):>11}{new:>10}{only_here:>11}{err}")
 
     all_keys = set().union(*(r["keys"] for r in results.values()))
     all_countries = set().union(*(r["countries"] for r in results.values()))
-    print(f"\nAll markets merged: {len(all_keys)} fares, {len(all_countries - VISITED)} new countries")
+    print(f"\nAll markets merged: {len(all_keys)} fares, {sum(is_new(c, VISITED) for c in all_countries)} new countries")
     print("'Only here' = flights no other market returned: a market with 0 adds nothing.")
 
 
