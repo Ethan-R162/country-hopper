@@ -8,6 +8,7 @@ Run it like this (from this folder):
 
 Safe to run every day (see README): old fares are never deleted, the next
 NEAR_MONTHS months are refetched once a day, later months every FRESH_DAYS days,
+the month window (MONTHS) moves forward on its own,
 and reference data once a week. Fares whose departure has passed stay in the
 table; the other scripts simply ignore them.
 
@@ -25,7 +26,7 @@ import argparse
 import os
 import sqlite3
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import requests
 
@@ -40,7 +41,7 @@ except ImportError:
 TOKEN = os.environ.get("TRAVELPAYOUTS_TOKEN")
 DB_PATH = "data.db"
 ORIGINS = ("CPH", "MMX")  # Copenhagen, Malmö (airport codes)
-MONTHS = ["2027-01", "2027-02", "2027-03", "2027-04", "2027-05", "2027-06"]  # past months are skipped
+MONTHS_AHEAD = 6      # fetch the current month + the next 5; rolls forward by itself
 CURRENCY = "eur"
 # The cache is split by "market" (which country's users did the searches).
 # Fares from every market listed are merged into one table; the PRIMARY KEY stops
@@ -56,6 +57,21 @@ NEAR_HOURS = 20       # those are skipped only if fetched in the last 20 hours (
 REFERENCE_DAYS = 7    # reload countries/cities/airports at most once a week
 SLEEP_SECONDS = 0.5   # pause between API requests
 # -------------------------------------------------------
+
+
+
+def rolling_months(n=MONTHS_AHEAD, today=None):
+    """['2026-12', '2027-01', ...]: this month and the n-1 months after it."""
+    today = today or date.today()
+    y, m = today.year, today.month
+    months = []
+    for _ in range(n):
+        months.append(f"{y}-{m:02d}")
+        y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+    return months
+
+
+MONTHS = rolling_months()
 
 BASE = "https://api.travelpayouts.com"
 PAGE_SIZE = 1000  # the API's maximum per page

@@ -45,7 +45,8 @@ Stopover finder options: `--months 2027-03 2027-04`, `--max-extra 60` (€ above
 `--min-hours 24 --max-hours 72` (how long you stay in the hub), `--max-hubs 10`,
 `--max-flight-hours 12` (drop any leg longer than this, connections included).
 
-Maximizer options: `--start 2027-02-01 --end 2027-05-31`, `--min-nights 2 --max-nights 4`,
+Maximizer options: `--start 2027-02-01 --end 2027-05-31` (default: today to the end of the
+fetched months), `--min-nights 2 --max-nights 4`,
 `--blocked 2027-03-15:2027-03-22` (dates to avoid), `--max-flight-hours 12`, `--max-countries 15`
 and `--cities-per-country 2` (how many routes to fetch calendars for). It prints which countries
 had no row in `costs.csv` and used the €60/day default.
@@ -61,14 +62,23 @@ keeps the data fresh. `fetch_data.py` is safe to run as often as you like:
   made in the last 20 hours, so a daily run always refreshes them.
 - **Later months: every 3 days.** Their prices change slowly.
 - **Reference data (countries, cities, airports): once a week.**
-- Past months in `MONTHS` are skipped. Add new months to `MONTHS` as time goes on.
+- The month window rolls forward by itself: always the current month + the next 5
+  (`MONTHS_AHEAD` in `fetch_data.py`).
 - `--dry-run` shows what a run would fetch; `--refresh` refetches everything.
 
-On Windows, schedule it with Task Scheduler (runs every day at 07:00):
+`daily_fetch.bat` runs `fetch_data.py` and appends its output (with a timestamp) to
+`fetch.log`, which is git-ignored. To schedule it every day at 06:00 in PowerShell
+(if the computer is asleep at 06:00, it runs as soon as it wakes):
 
+```powershell
+$action   = New-ScheduledTaskAction -Execute "C:\dev\country-hopper\daily_fetch.bat" -WorkingDirectory "C:\dev\country-hopper"
+$trigger  = New-ScheduledTaskTrigger -Daily -At 6:00am
+$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries
+Register-ScheduledTask -TaskName "Country Hopper fetch" -Action $action -Trigger $trigger -Settings $settings
 ```
-schtasks /create /tn "Country Hopper fetch" /sc daily /st 07:00 /tr "cmd /c cd /d C:\dev\country-hopper && .venv\Scripts\python.exe fetch_data.py >> fetch.log 2>&1"
-```
+
+Run it now: `Start-ScheduledTask "Country Hopper fetch"`. Remove it:
+`Unregister-ScheduledTask "Country Hopper fetch"`. It only runs while you're logged in.
 
 To refresh the route calendars as well, add `stopover_finder.py <city>` or
 `maximizer.py --budget 3000` to the same command: they follow the same skip rules.
@@ -82,6 +92,7 @@ To refresh the route calendars as well, add `stopover_finder.py <city>` or
 - `stopover_finder.py`: new countries to add as a stopover on the way to a destination
 - `maximizer.py`: trips that add the most new countries within a budget (OR-Tools)
 - `compare_markets.py`: compares how many fares each Aviasales market returns
+- `daily_fetch.bat`: runs `fetch_data.py` and logs to `fetch.log` (used by the scheduled task)
 
 ## Where the data comes from
 

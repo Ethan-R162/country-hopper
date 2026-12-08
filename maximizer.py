@@ -28,7 +28,7 @@ from datetime import date, datetime, timedelta
 
 from ortools.sat.python import cp_model
 
-from fetch_data import CALENDAR_MARKET, DB_PATH, ORIGINS, create_tables, months_between, run_calls
+from fetch_data import CALENDAR_MARKET, DB_PATH, MONTHS, ORIGINS, create_tables, months_between, run_calls
 from visited import is_new, visited_set
 
 DEFAULT_DAILY_EUR = 60  # used when a country isn't in costs.csv
@@ -131,12 +131,18 @@ def build_candidates(outbound, back, args, daily_costs, blocked, visited):
         if out_dep.date() < start:
             continue
 
+        # Rough window first (a day of slack each side), exact night count below.
         lst = returns[city]
         times = [r[0] for r in lst]
-        lo = bisect.bisect_left(times, arrive + timedelta(days=args.min_nights - 0.5))
-        hi = bisect.bisect_right(times, arrive + timedelta(days=args.max_nights + 0.5))
+        lo = bisect.bisect_left(times, arrive + timedelta(days=args.min_nights - 1))
+        hi = bisect.bisect_right(times, arrive + timedelta(days=args.max_nights + 1))
 
         for ret_dep, ret_dur, ret_price, ret_home, ret_link in lst[lo:hi]:
+            # Nights = calendar days between landing in X and flying home from X.
+            # Land Fri, fly home Sun = 2 nights (Fri and Sat).
+            nights = (ret_dep.date() - arrive.date()).days
+            if not args.min_nights <= nights <= args.max_nights:
+                continue
             ret_arrive = ret_dep + timedelta(minutes=ret_dur)
             if ret_arrive.date() > end:
                 continue
@@ -144,7 +150,6 @@ def build_candidates(outbound, back, args, daily_costs, blocked, visited):
             if any(first_day <= b_end and last_day >= b_start for b_start, b_end in blocked):
                 continue
 
-            nights = max((ret_dep.date() - arrive.date()).days, 1)
             daily = daily_costs.get(country, DEFAULT_DAILY_EUR)
             total = price + ret_price + nights * daily
             key = (city, first_day, last_day)
@@ -209,6 +214,13 @@ def optimize(candidates, args):
     return sorted(picked, key=lambda c: c["first_day"]), status
 
 
+def last_day_of(month):
+    """'2027-05' -> date(2027, 5, 31)."""
+    y, m = map(int, month.split("-"))
+    first_of_next = date(y + 1, 1, 1) if m == 12 else date(y, m + 1, 1)
+    return first_of_next - timedelta(days=1)
+
+
 def parse_date(s):
     return date.fromisoformat(s)
 
@@ -224,8 +236,9 @@ def parse_blocked(items):
 def main():
     p = argparse.ArgumentParser(description="Plan trips that add the most new countries within budget.")
     p.add_argument("--budget", type=float, required=True, help="total € for flights + stays")
-    p.add_argument("--start", type=parse_date, default=date(2027, 1, 20))
-    p.add_argument("--end", type=parse_date, default=date(2027, 6, 15))
+    p.add_argument("--start", type=parse_date, default=date.today(), help="default: today")
+    p.add_argument("--end", type=parse_date, default=last_day_of(MONTHS[-1]),
+                   help="default: end of the fetched months")
     p.add_argument("--min-nights", type=int, default=2)
     p.add_argument("--max-nights", type=int, default=4)
     p.add_argument("--gap-days", type=int, default=3, help="rest days between trips")
