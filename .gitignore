@@ -4,3 +4,4 @@ data.db
 .venv/
 __pycache__/
 fetch.log
+ignav_results/

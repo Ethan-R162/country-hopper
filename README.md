@@ -93,6 +93,7 @@ To refresh the route calendars as well, add `stopover_finder.py <city>` or
 - `maximizer.py`: trips that add the most new countries within a budget (OR-Tools)
 - `compare_markets.py`: compares how many fares each Aviasales market returns
 - `daily_fetch.bat`: runs `fetch_data.py` and logs to `fetch.log` (used by the scheduled task)
+- `ignav_test.py`: one-off test of the ignav.com live-price API (max 30 calls; needs `IGNAV_API_KEY` in `.env`; saves responses to the git-ignored `ignav_results/`)
 
 ## Where the data comes from
 

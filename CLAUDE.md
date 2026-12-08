@@ -39,4 +39,6 @@ Personal notes live in a git-ignored local file (not in the public repo).
 - `maximizer.py` — set of trips that adds the most new countries within a budget (OR-Tools CP-SAT)
 - `costs.csv` — rough daily cost per country in € (I adjust these by hand)
 - `compare_markets.py` — compares how many fares each Aviasales market returns
+- `daily_fetch.bat` — runs fetch_data.py daily via Windows Task Scheduler, logs to fetch.log
+- `ignav_test.py` — one-off test of ignav.com live prices (key: IGNAV_API_KEY in .env; results in git-ignored ignav_results/)
 - `README.md` — setup and run instructions
