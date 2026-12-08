@@ -5,3 +5,6 @@ set PYTHONIOENCODING=utf-8
 echo ===== %date% %time% ===== >> fetch.log
 ".venv\Scripts\python.exe" fetch_data.py >> fetch.log 2>&1
 echo exit code %errorlevel% >> fetch.log
+rem ignav live calendars for watched routes: does nothing while IGNAV_DAILY = False in ignav.py
+".venv\Scripts\python.exe" fill_ignav.py --daily >> fetch.log 2>&1
+echo ignav exit code %errorlevel% >> fetch.log

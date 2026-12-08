@@ -15,11 +15,13 @@ table; the other scripts simply ignore them.
 Your token is read from the TRAVELPAYOUTS_TOKEN environment variable,
 or from a .env file in this folder (TRAVELPAYOUTS_TOKEN=...).
 
-It creates data.db with four tables:
-    countries  - country code -> name
-    places     - every city and airport code -> its country
-    fares      - cached one-way fares (from every endpoint and market, merged)
-    fetch_log  - which API calls were made and when, so we don't repeat them
+It creates data.db with these tables:
+    countries      - country code -> name
+    places         - every city and airport code -> its country (and an airport's city)
+    fares          - one-way fares from Aviasales (cached) and ignav (live calendars), merged
+    fetch_log      - which API calls were made and when, so we don't repeat them
+    watched_routes - routes the stopover finder / maximizer used (refreshed daily via ignav)
+and a view, current_fares, that every script reads instead of fares (see create_tables).
 """
 
 import argparse
@@ -27,6 +29,8 @@ import os
 import sqlite3
 import time
 from datetime import date, datetime, timedelta, timezone
+from urllib.parse import quote
+from zoneinfo import ZoneInfo  # needs the tzdata package on Windows
 
 import requests
 
@@ -115,6 +119,13 @@ def create_tables(conn):
             fetched_at TEXT,
             PRIMARY KEY (origin_airport, destination_airport, departure_at, airline, flight_number)
         );
+        CREATE TABLE IF NOT EXISTS watched_routes (
+            origin TEXT,                -- airport or city code, as sent to ignav
+            destination TEXT,
+            reason TEXT,                -- 'stopover' or 'maximizer'
+            last_used_at TEXT,
+            PRIMARY KEY (origin, destination)
+        );
         -- One row per API call we've made. A call that returned 0 fares still gets
         -- a row, which is why we can't just look at fares.fetched_at.
         CREATE TABLE IF NOT EXISTS fetch_log (
@@ -129,6 +140,37 @@ def create_tables(conn):
         );
         """
     )
+    # Columns added after the first version. ALTER TABLE adds them to an existing
+    # data.db in place, so nothing has to be rebuilt.
+    add_column(conn, "fares", "source", "TEXT DEFAULT 'aviasales'")  # 'aviasales' or 'ignav'
+    add_column(conn, "fares", "observed_at", "TEXT")                 # when ignav saw the price (UTC)
+    add_column(conn, "places", "city_code", "TEXT")                  # an airport's city (MMX -> MMA)
+    conn.execute("CREATE INDEX IF NOT EXISTS fares_route_day ON fares (source, origin, destination, departure_at)")
+
+    # current_fares: all fares, except that when ignav has a price for a route on a
+    # day, the Aviasales prices for that route and day are hidden. ignav's price is
+    # newer, so it wins. Routes and days are compared by CITY code (origin/destination).
+    # Recreated every time so a changed definition takes effect.
+    conn.executescript(
+        """
+        DROP VIEW IF EXISTS current_fares;
+        CREATE VIEW current_fares AS
+        SELECT f.* FROM fares f
+        WHERE f.source = 'ignav'
+           OR NOT EXISTS (
+                SELECT 1 FROM fares g
+                WHERE g.source = 'ignav'
+                  AND g.origin = f.origin AND g.destination = f.destination
+                  AND g.departure_at = substr(f.departure_at, 1, 10));
+        """
+    )
+
+
+def add_column(conn, table, column, declaration):
+    """ALTER TABLE ... ADD COLUMN, but only if the column isn't there yet."""
+    existing = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+    if column not in existing:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {declaration}")
 
 
 def load_reference_data(conn):
@@ -141,28 +183,110 @@ def load_reference_data(conn):
 
     cities = get_json(f"{BASE}/data/en/cities.json")
     conn.executemany(
-        "INSERT OR REPLACE INTO places (code, name, country_code, kind) VALUES (?, ?, ?, 'city')",
-        [(c["code"], c.get("name"), c.get("country_code")) for c in cities],
+        """INSERT OR REPLACE INTO places (code, name, country_code, kind, city_code)
+           VALUES (?, ?, ?, 'city', ?)""",
+        [(c["code"], c.get("name"), c.get("country_code"), c["code"]) for c in cities],
     )
 
     # Airports second, but never overwrite a city that shares the same code.
     airports = get_json(f"{BASE}/data/en/airports.json")
     conn.executemany(
-        "INSERT OR IGNORE INTO places (code, name, country_code, kind) VALUES (?, ?, ?, 'airport')",
-        [(a["code"], a.get("name"), a.get("country_code")) for a in airports],
+        """INSERT OR IGNORE INTO places (code, name, country_code, kind, city_code)
+           VALUES (?, ?, ?, 'airport', ?)""",
+        [(a["code"], a.get("name"), a.get("country_code"), a.get("city_code")) for a in airports],
+    )
+    # INSERT OR IGNORE skips airports already in the table, so set their city here.
+    conn.executemany(
+        "UPDATE places SET city_code = ? WHERE code = ? AND kind = 'airport'",
+        [(a.get("city_code"), a["code"]) for a in airports],
     )
     print(f"Reference data: {len(countries)} countries, {len(cities)} cities, {len(airports)} airports")
     return len(cities) + len(airports)
 
 
+def ensure_reference_data(conn, force=False):
+    """Load countries/cities/airports if they're missing, older than REFERENCE_DAYS,
+    or from before places had a city_code column. Returns True if it loaded."""
+    has_city_codes = conn.execute("SELECT 1 FROM places WHERE city_code IS NOT NULL LIMIT 1").fetchone()
+    due = force or not has_city_codes or not recently_fetched(
+        conn, "reference", None, None, "-", "-", days=REFERENCE_DAYS)
+    if due:
+        n = load_reference_data(conn)
+        log_fetch(conn, "reference", None, None, "-", "-", n)
+        conn.commit()
+    return due
+
+
+def city_of(conn, code):
+    """City code for an airport or city code (MMX -> MMA, CPH -> CPH, LON -> LON)."""
+    row = conn.execute("SELECT city_code FROM places WHERE code = ?", (code,)).fetchone()
+    return (row and row[0]) or code
+
+
+# ---------- What users see: price labels and booking links ----------
+
+AVIASALES_SITE = "https://www.aviasales.com"
+MARKER = os.environ.get("TRAVELPAYOUTS_MARKER")
+USER_TZ = ZoneInfo("Europe/Copenhagen")  # users fly from CPH/MMX, so show their local time
+
+
+def price_label(source, observed_at=None):
+    """'cached estimate' for Aviasales, 'live price, checked HH:MM (cheapest that day)' for ignav."""
+    if source == "ignav" and observed_at:
+        local = datetime.fromisoformat(observed_at.replace("Z", "+00:00")).astimezone(USER_TZ)
+        return f"live price, checked {local:%H:%M} (cheapest that day)"
+    if source == "ignav":
+        return "live price (cheapest that day)"
+    return "cached estimate"
+
+
+def aviasales_search_url(origin, destination, day):
+    """Aviasales one-way search page, e.g. /search/MMX0901BEG1 (MMX, 9 Jan, BEG, 1 adult)."""
+    d = date.fromisoformat(day[:10])
+    return f"{AVIASALES_SITE}/search/{origin}{d:%d%m}{destination}1"
+
+
+def booking_link(fare_link, origin, destination, day):
+    """Always an Aviasales link (it earns commission), even when the price came from ignav.
+
+    Uses the fare's own Aviasales link when it has one, otherwise a search for that
+    route and day, then turns it into a partner link.
+    """
+    url = f"{AVIASALES_SITE}{fare_link}" if fare_link else aviasales_search_url(origin, destination, day)
+    return partner_link(url)
+
+
+def partner_link(url):
+    """Wrap an Aviasales URL so the booking is credited to our Travelpayouts marker.
+
+    TODO(affiliate): links currently earn NO commission. This returns the plain URL.
+    Blocked on a Travelpayouts project ID (TRAVELPAYOUTS_TRS), which needs a live
+    project website (they won't accept a GitHub URL). When we have it:
+      1. Add TRAVELPAYOUTS_TRS and TRAVELPAYOUTS_MARKER to .env.
+      2. Convert one URL with the official Links API
+         (POST https://api.travelpayouts.com/links/v1/create with trs, marker, links)
+         and look at what it returns.
+      3. If it's a tp.media/r?...&u=<encoded url> redirect, build that format here;
+         otherwise call the API per displayed link, with a cache table.
+      4. Follow one generated link's redirects to check it opens the right search.
+    """
+    return url
+
+
+def watch_route(conn, origin, destination, reason):
+    """Remember that a route was used, so the daily ignav refresh keeps it fresh."""
+    conn.execute("INSERT OR REPLACE INTO watched_routes VALUES (?, ?, ?, ?)",
+                 (origin, destination, reason, datetime.now(timezone.utc).isoformat()))
+
+
 def save_fares(conn, rows, currency):
-    """Insert fare rows (dicts from either endpoint) into the fares table."""
+    """Insert Aviasales fare rows (dicts from either endpoint) into the fares table."""
     fetched_at = datetime.now(timezone.utc).isoformat()
     conn.executemany(
         """INSERT OR REPLACE INTO fares
            (origin, origin_airport, destination, destination_airport, departure_at, price,
-            currency, airline, flight_number, transfers, duration, link, fetched_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            currency, airline, flight_number, transfers, duration, link, fetched_at, source)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'aviasales')""",
         [
             (
                 r.get("origin"),
@@ -358,14 +482,10 @@ def main():
 
     conn = sqlite3.connect(DB_PATH)
     create_tables(conn)
-    reference_due = args.refresh or not recently_fetched(conn, "reference", None, None, "-", "-",
-                                                         days=REFERENCE_DAYS)
     if args.dry_run:
-        print(f"Reference data: {'would reload' if reference_due else 'up to date'}")
-    elif reference_due:
-        n = load_reference_data(conn)
-        log_fetch(conn, "reference", None, None, "-", "-", n)
-        conn.commit()
+        print("Dry run: reference data is reloaded weekly (not checked in a dry run)")
+    else:
+        ensure_reference_data(conn, force=args.refresh)
 
     # For each home airport: fares OUT to everywhere, then fares BACK from everywhere
     # (the maximizer needs both to build round trips). Nothing is deleted: new fares

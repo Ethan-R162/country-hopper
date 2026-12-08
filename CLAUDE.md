@@ -28,6 +28,9 @@ Personal notes live in a git-ignored local file (not in the public repo).
 - No scraping or getting around API limits. Only use permitted data sources.
 - Prices are cached estimates: always label them that way in anything users see.
 - Separate-ticket routes must always show a clear risk warning.
+- Label every price: "cached estimate" (Aviasales) or "live price, checked HH:MM (cheapest that day)" (ignav, Copenhagen time).
+- Booking links always go to Aviasales (commission), even when the price came from ignav. Scripts read the `current_fares` view, not `fares`.
+- Always show an ignav `--dry-run` count before a real run; keep the free-quota buffer.
 - A "country" = one ISO 3166-1 alpha-2 code (plus XK for Kosovo). Territories with their own code (FO, GL, GI, HK, PR, ...) count as separate from their sovereign state.
 - Never suggest countries in `AVOID` (visited.py; RU and BY by default). All scripts use `is_new()` from visited.py.
 
@@ -40,5 +43,7 @@ Personal notes live in a git-ignored local file (not in the public repo).
 - `costs.csv` — rough daily cost per country in € (I adjust these by hand)
 - `compare_markets.py` — compares how many fares each Aviasales market returns
 - `daily_fetch.bat` — runs fetch_data.py daily via Windows Task Scheduler, logs to fetch.log
+- `ignav.py` — ignav client: live calendars into fares (source='ignav'), free-quota guard; IGNAV_DAILY off until billing
+- `fill_ignav.py` — fills ignav calendars for home <-> 25 destinations; --dry-run, --daily, --allow-paid
 - `ignav_test.py` — one-off test of ignav.com live prices (key: IGNAV_API_KEY in .env; results in git-ignored ignav_results/)
 - `README.md` — setup and run instructions

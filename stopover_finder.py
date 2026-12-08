@@ -6,16 +6,20 @@ For a trip from home (CPH/MMX) to a destination C, it looks at every hub B and a
     cost only a little more than flying home -> C?
 It keeps hubs in countries you haven't visited and ranks them by extra cost.
 
-How it gets data (two steps, each skipping calls made in the last 3 days):
-    1. fares from everywhere into C, to learn which hubs fly there
-    2. route calendars (cheapest fare per day) for home -> hub, hub -> C and
-       home -> C, for up to --max-hubs hubs in new countries
+How it gets data (each step skips calls made recently):
+    1. Aviasales fares from everywhere into C, to learn which hubs fly there
+    2. Aviasales route calendars for home -> hub, hub -> C and home -> C
+    3. with --ignav: ignav live calendars (direct flights) for hub -> C and
+       home -> C, for the next --ignav-months months (uses the free quota)
+
+Prices are labelled "cached estimate" (Aviasales) or "live price, checked HH:MM
+(cheapest that day)" (ignav). Booking links always go to Aviasales.
 
 Examples:
     python stopover_finder.py ATH
     python stopover_finder.py ATH --dry-run                  # count API calls, make none
+    python stopover_finder.py ATH --no-fetch --ignav --dry-run
     python stopover_finder.py ATH --months 2027-03 2027-04 --max-extra 60
-    python stopover_finder.py LIS --min-hours 24 --max-hours 72 --no-fetch
     python stopover_finder.py ATH --max-flight-hours 8 --ignore-visited
 
 Use city codes for the destination (ATH, LIS, ROM, MIL, LON...).
@@ -24,11 +28,15 @@ Use city codes for the destination (ATH, LIS, ROM, MIL, LON...).
 import argparse
 import sqlite3
 
-from fetch_data import (CALENDAR_MARKET, DB_PATH, MARKETS, ORIGINS, create_tables, run_calls,
-                        upcoming_months)
+import ignav
+from fetch_data import (CALENDAR_MARKET, DB_PATH, MARKETS, ORIGINS, booking_link, create_tables,
+                        price_label, run_calls, upcoming_months, watch_route)
 from visited import is_new, visited_set
 
-AVIASALES = "https://www.aviasales.com"  # fares' `link` is relative to this site
+# A leg passes the flight-time limit if its duration is within it, or if its duration
+# is unknown but it's a direct flight (ignav calendar prices have no duration; a direct
+# flight from CPH/MMX within our scope is far below 12 hours).
+DURATION_OK = "(f.duration <= ? OR (f.duration IS NULL AND f.transfers = 0))"
 
 
 def pick_hubs(conn, destination, dest_country, max_hubs, visited):
@@ -41,13 +49,13 @@ def pick_hubs(conn, destination, dest_country, max_hubs, visited):
     o = ",".join("?" * len(ORIGINS))
     rows = conn.execute(
         f"""SELECT f.destination, p.country_code, f.origin_airport, MIN(f.price)
-            FROM fares f JOIN places p ON p.code = f.destination
+            FROM current_fares f JOIN places p ON p.code = f.destination
             WHERE f.origin_airport IN ({o}) AND f.departure_at >= date('now')
             GROUP BY f.destination, f.origin_airport""",
         ORIGINS,
     ).fetchall()
     flies_to_dest = {r[0] for r in conn.execute(
-        "SELECT DISTINCT origin FROM fares WHERE destination = ? OR destination_airport = ?",
+        "SELECT DISTINCT origin FROM current_fares WHERE destination = ? OR destination_airport = ?",
         (destination, destination),
     )}
 
@@ -63,7 +71,7 @@ def pick_hubs(conn, destination, dest_country, max_hubs, visited):
 
 
 def fetch_for_destination(conn, destination, dest_country, months, max_hubs, visited, dry_run, refresh):
-    """Step 1: fares into C. Step 2: calendars for the legs that matter."""
+    """Aviasales. Step 1: fares into C. Step 2: calendars for the legs that matter."""
     print(f"Step 1: fares from everywhere into {destination}")
     run_calls(conn, [("dates", None, destination, m, mk) for mk in MARKETS for m in months],
               dry_run=dry_run, refresh=refresh)
@@ -81,23 +89,42 @@ def fetch_for_destination(conn, destination, dest_country, months, max_hubs, vis
     run_calls(conn, calls, dry_run=dry_run, refresh=refresh)
 
 
+def fetch_ignav(conn, destination, dest_country, months, max_hubs, visited, dry_run, refresh):
+    """ignav live calendars (direct only) for home -> C and hub -> C.
+
+    Only hubs with a known DIRECT flight to C, since ignav calendars are direct-only.
+    """
+    hubs = [h for h, _ in pick_hubs(conn, destination, dest_country, max_hubs, visited)]
+    direct = dict(conn.execute(
+        """SELECT origin, MIN(origin_airport) FROM current_fares
+           WHERE (destination = ? OR destination_airport = ?) AND transfers = 0
+           GROUP BY origin""", (destination, destination)).fetchall())
+    hubs = [h for h in hubs if h in direct]
+    print(f"\nignav: home -> {destination} and {len(hubs)} hubs with a direct flight: {', '.join(hubs) or 'none'}")
+    routes = [(home, destination, m) for m in months for home in ORIGINS]
+    routes += [(hub, destination, m) for m in months for hub in hubs]
+    fallback = {hub: direct[hub] for hub in hubs if direct[hub] and direct[hub] != hub}
+    ignav.plan_and_run(conn, routes, dry_run=dry_run, refresh=refresh, fallback=fallback)
+
+
 def cheapest_direct(conn, destination, months, max_minutes):
     """Cheapest home -> destination fare in the window: the baseline to beat.
 
     Uses the same flight-time limit as the stopover legs, so it's a fair comparison.
+    Returns (price, source, observed_at), or None.
     """
     o = ",".join("?" * len(ORIGINS))
     m = ",".join("?" * len(months))
-    row = conn.execute(
-        f"""SELECT MIN(price) FROM fares
-            WHERE (origin_airport IN ({o}) OR origin IN ({o}))
-              AND (destination = ? OR destination_airport = ?)
-              AND substr(departure_at, 1, 7) IN ({m})
-              AND departure_at >= date('now')
-              AND COALESCE(duration, 0) <= ?""",
+    return conn.execute(
+        f"""SELECT f.price, f.source, f.observed_at FROM current_fares f
+            WHERE (f.origin_airport IN ({o}) OR f.origin IN ({o}))
+              AND (f.destination = ? OR f.destination_airport = ?)
+              AND substr(f.departure_at, 1, 7) IN ({m})
+              AND f.departure_at >= date('now')
+              AND {DURATION_OK}
+            ORDER BY f.price LIMIT 1""",
         (*ORIGINS, *ORIGINS, destination, destination, *months, max_minutes),
     ).fetchone()
-    return row[0]
 
 
 def find_stopovers(conn, destination, months, min_hours, max_hours, max_minutes):
@@ -106,51 +133,66 @@ def find_stopovers(conn, destination, months, min_hours, max_hours, max_minutes)
     Legs taking longer than max_minutes door to door (connections included) are
     dropped, and so are flights that have already departed.
 
-    julianday() turns a timestamp into a number of days, so subtracting two of
-    them gives a gap in days; times 24 gives hours. SQLite understands the
-    +01:00 style offsets in departure_at and converts to UTC first.
-    Arrival in B = departure + flight duration (minutes / 1440 = days).
+    When both legs have a departure TIME (Aviasales), the stay is measured in hours:
+    julianday() turns a timestamp into days (SQLite converts +01:00 offsets to UTC),
+    so (next departure - arrival) * 24 = hours. ignav calendar prices only have a
+    DATE, so if either leg is date-only the stay is counted in nights instead
+    (20-96 hours by default becomes 1-4 nights).
     """
+    min_nights = max(1, round(min_hours / 24))
+    max_nights = max(min_nights, int(max_hours // 24))
     o = ",".join("?" * len(ORIGINS))
     m = ",".join("?" * len(months))
     query = f"""
         WITH legs AS (
             SELECT f.*,
                    p.country_code                                         AS dest_country,
+                   length(f.departure_at) > 10                            AS time_known,
                    julianday(f.departure_at)                              AS dep_jd,
                    julianday(f.departure_at) + COALESCE(f.duration, 0) / 1440.0 AS arr_jd
-            FROM fares f
+            FROM current_fares f
             JOIN places p ON p.code = f.destination
-            WHERE COALESCE(f.duration, 0) <= ?          -- unknown duration: keep
+            WHERE {DURATION_OK}
               AND f.departure_at >= date('now')
         )
-        SELECT
-            l1.destination                  AS hub,
-            hp.name                         AS hub_name,
-            l1.dest_country                 AS hub_country,
-            c.name                          AS hub_country_name,
-            l1.origin_airport               AS home,
-            l1.departure_at                 AS leg1_departs,
-            l1.price                        AS leg1_price,
-            l2.departure_at                 AS leg2_departs,
-            l2.price                        AS leg2_price,
-            l1.price + l2.price             AS total,
-            (l2.dep_jd - l1.arr_jd) * 24    AS stop_hours,
-            l1.link                         AS leg1_link,
-            l2.link                         AS leg2_link
-        FROM legs l1
-        JOIN legs l2          ON l2.origin = l1.destination
-        JOIN places hp        ON hp.code = l1.destination
-        LEFT JOIN countries c ON c.code = l1.dest_country
-        WHERE (l1.origin_airport IN ({o}) OR l1.origin IN ({o}))
-          AND (l2.destination = ? OR l2.destination_airport = ?)
-          AND l1.destination <> ?
-          AND substr(l1.departure_at, 1, 7) IN ({m})
-          AND (l2.dep_jd - l1.arr_jd) * 24 BETWEEN ? AND ?
+        SELECT * FROM (
+            SELECT
+                l1.destination                  AS hub,
+                hp.name                         AS hub_name,
+                l1.dest_country                 AS hub_country,
+                c.name                          AS hub_country_name,
+                l1.origin_airport               AS home,
+                l1.departure_at                 AS leg1_departs,
+                l1.price                        AS leg1_price,
+                l1.source                       AS leg1_source,
+                l1.observed_at                  AS leg1_observed,
+                l1.link                         AS leg1_link,
+                l2.origin                       AS hub_origin,
+                l2.departure_at                 AS leg2_departs,
+                l2.price                        AS leg2_price,
+                l2.source                       AS leg2_source,
+                l2.observed_at                  AS leg2_observed,
+                l2.link                         AS leg2_link,
+                l1.price + l2.price             AS total,
+                l1.time_known AND l2.time_known AS in_hours,
+                (l2.dep_jd - l1.arr_jd) * 24    AS stop_hours,
+                julianday(substr(l2.departure_at, 1, 10))
+                  - julianday(substr(l1.departure_at, 1, 10)) AS stop_nights
+            FROM legs l1
+            JOIN legs l2          ON l2.origin = l1.destination
+            JOIN places hp        ON hp.code = l1.destination
+            LEFT JOIN countries c ON c.code = l1.dest_country
+            WHERE (l1.origin_airport IN ({o}) OR l1.origin IN ({o}))
+              AND (l2.destination = ? OR l2.destination_airport = ?)
+              AND l1.destination <> ?
+              AND substr(l1.departure_at, 1, 7) IN ({m})
+        )
+        WHERE CASE WHEN in_hours THEN stop_hours BETWEEN ? AND ?
+                   ELSE stop_nights BETWEEN ? AND ? END
         ORDER BY total
     """
     params = (max_minutes, *ORIGINS, *ORIGINS, destination, destination, destination, *months,
-              min_hours, max_hours)
+              min_hours, max_hours, min_nights, max_nights)
     conn.row_factory = sqlite3.Row
     return conn.execute(query, params).fetchall()
 
@@ -172,7 +214,9 @@ def main():
     parser.add_argument("--max-flight-hours", type=float, default=12,
                         help="drop legs longer than this, connections included")
     parser.add_argument("--ignore-visited", action="store_true", help="treat only DK and SE as visited")
-    parser.add_argument("--no-fetch", action="store_true", help="use data already in data.db")
+    parser.add_argument("--no-fetch", action="store_true", help="don't fetch Aviasales data")
+    parser.add_argument("--ignav", action="store_true", help="also fetch ignav live calendars (uses quota)")
+    parser.add_argument("--ignav-months", type=int, default=2, help="months ahead for --ignav")
     parser.add_argument("--dry-run", action="store_true", help="print planned API calls, make none")
     parser.add_argument("--refresh", action="store_true", help="don't skip recently fetched routes")
     args = parser.parse_args()
@@ -186,13 +230,15 @@ def main():
     if not args.no_fetch:
         fetch_for_destination(conn, dest, dest_country, args.months, args.max_hubs, visited,
                               args.dry_run, args.refresh)
-        if args.dry_run:
-            conn.close()
-            return
+    if args.ignav:
+        fetch_ignav(conn, dest, dest_country, args.months[: args.ignav_months], args.max_hubs, visited,
+                    args.dry_run, args.refresh)
+    if args.dry_run:
+        conn.close()
+        return
 
     direct = cheapest_direct(conn, dest, args.months, max_minutes)
     pairs = find_stopovers(conn, dest, args.months, args.min_hours, args.max_hours, max_minutes)
-    conn.close()
 
     # Keep only new countries (not visited, not avoided, not the destination's own country),
     # and only the cheapest option per country. Rows arrive sorted by total.
@@ -206,30 +252,38 @@ def main():
 
     results = list(best.values())
     if direct is not None:
-        results = [r for r in results if r["total"] - direct <= args.max_extra]
+        results = [r for r in results if r["total"] - direct[0] <= args.max_extra]
 
     print()
     if direct is None:
-        print(f"No direct-route price to {dest} in the cache, so showing totals only.")
+        print(f"No direct-route price to {dest} in the data, so showing totals only.")
     else:
-        print(f"Cheapest home -> {dest}: €{direct:.0f}  (cached estimate)")
+        print(f"Cheapest home -> {dest}: €{direct[0]:.0f}  ({price_label(direct[1], direct[2])})")
     print(f"{len(results)} new countries you could add as a stopover\n")
 
     for r in results[: args.top]:
         extra = ""
         if direct is not None:
-            diff = r["total"] - direct
+            diff = r["total"] - direct[0]
             extra = f"(+€{diff:.0f} vs direct)" if diff > 0 else f"(€{-diff:.0f} CHEAPER than direct)"
+        stay = f"{r['stop_hours']:.0f}h" if r["in_hours"] else f"{r['stop_nights']:.0f} nights"
         print(f"{r['hub_country_name'] or r['hub_country']} via {r['hub_name'] or r['hub']}  "
-              f"total €{r['total']:.0f} {extra}  stay {r['stop_hours']:.0f}h")
-        print(f"   {r['home']} -> {r['hub']}  {r['leg1_departs'][:16]}  €{r['leg1_price']:.0f}")
-        print(f"   {r['hub']} -> {dest}  {r['leg2_departs'][:16]}  €{r['leg2_price']:.0f}")
-        if r["leg1_link"] and r["leg2_link"]:
-            print(f"   {AVIASALES}{r['leg1_link']}")
-            print(f"   {AVIASALES}{r['leg2_link']}")
+              f"total €{r['total']:.0f} {extra}  stay {stay}")
+        print(f"   {r['home']} -> {r['hub']}  {r['leg1_departs'][:16]:<16}  €{r['leg1_price']:.0f}"
+              f"  {price_label(r['leg1_source'], r['leg1_observed'])}")
+        print(f"   {r['hub']} -> {dest}  {r['leg2_departs'][:16]:<16}  €{r['leg2_price']:.0f}"
+              f"  {price_label(r['leg2_source'], r['leg2_observed'])}")
+        print(f"   Book: {booking_link(r['leg1_link'], r['home'], r['hub'], r['leg1_departs'])}")
+        print(f"         {booking_link(r['leg2_link'], r['hub_origin'], dest, r['leg2_departs'])}")
         print()
+        watch_route(conn, r["home"], r["hub"], "stopover")
+        watch_route(conn, r["hub"], dest, "stopover")
+    for home in ORIGINS:
+        watch_route(conn, home, dest, "stopover")
+    conn.commit()
+    conn.close()
 
-    print("Prices are cached estimates, often days old. Check them before booking.")
+    print("Cached estimates can be days old, and live prices change too. Check before booking.")
     print("These are SEPARATE tickets: if leg 1 is late, the second airline owes you nothing.")
     print("The stay of a day or more is what makes that risk small.")
 

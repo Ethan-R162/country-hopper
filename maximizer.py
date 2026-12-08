@@ -28,7 +28,8 @@ from datetime import date, datetime, timedelta
 
 from ortools.sat.python import cp_model
 
-from fetch_data import CALENDAR_MARKET, DB_PATH, MONTHS, ORIGINS, create_tables, months_between, run_calls
+from fetch_data import (CALENDAR_MARKET, DB_PATH, MONTHS, ORIGINS, booking_link, create_tables,
+                        months_between, price_label, run_calls, watch_route)
 from visited import is_new, visited_set
 
 DEFAULT_DAILY_EUR = 60  # used when a country isn't in costs.csv
@@ -44,7 +45,7 @@ def pick_cities(conn, max_countries, cities_per_country, visited):
     o = ",".join("?" * len(ORIGINS))
     rows = conn.execute(
         f"""SELECT f.destination, p.country_code, f.origin_airport, MIN(f.price) AS price
-            FROM fares f JOIN places p ON p.code = f.destination
+            FROM current_fares f JOIN places p ON p.code = f.destination
             WHERE f.origin_airport IN ({o}) AND f.departure_at >= date('now')
             GROUP BY f.destination, f.origin_airport
             ORDER BY price""",
@@ -84,27 +85,42 @@ def load_daily_costs(path="costs.csv"):
         return {row["country_code"]: float(row["daily_eur"]) for row in csv.DictReader(f)}
 
 
-def parse_time(s):
-    return datetime.fromisoformat(s)  # handles the +01:00 offsets
+def leg_dates(departure_at, duration):
+    """(departure date, arrival date) of a leg.
+
+    Aviasales fares have a time ("2027-01-25T10:05:00+01:00"), so arrival =
+    departure + duration. ignav calendar prices only have a date ("2027-01-25")
+    and are direct flights, so they arrive the same day.
+    """
+    if len(departure_at) <= 10:
+        d = date.fromisoformat(departure_at)
+        return d, d
+    t = datetime.fromisoformat(departure_at)  # handles the +01:00 offsets
+    return t.date(), (t + timedelta(minutes=duration or 0)).date()
 
 
 def load_legs(conn, max_minutes):
     """Outbound legs (home -> X) and return legs (X -> home), with X's country.
 
-    Skips flights that already departed, and legs longer than max_minutes door to
-    door (connections included). A leg with unknown duration is kept.
+    Reads current_fares, so an ignav price replaces Aviasales prices for the same
+    route and day. Skips flights that already departed, and legs longer than
+    max_minutes door to door (connections included). A leg with unknown duration
+    is kept only if it's a direct flight.
     """
     o = ",".join("?" * len(ORIGINS))
-    keep = "AND f.departure_at >= date('now') AND COALESCE(f.duration, 0) <= ?"
+    keep = ("AND f.departure_at >= date('now') "
+            "AND (f.duration <= ? OR (f.duration IS NULL AND f.transfers = 0))")
     outbound = conn.execute(
-        f"""SELECT f.destination, p.country_code, f.departure_at, f.duration, f.price, f.origin_airport, f.link
-            FROM fares f JOIN places p ON p.code = f.destination
+        f"""SELECT f.destination, p.country_code, f.departure_at, f.duration, f.price, f.origin_airport,
+                   f.link, f.source, f.observed_at
+            FROM current_fares f JOIN places p ON p.code = f.destination
             WHERE (f.origin_airport IN ({o}) OR f.origin IN ({o})) {keep}""",
         (*ORIGINS, *ORIGINS, max_minutes),
     ).fetchall()
     back = conn.execute(
-        f"""SELECT f.origin, f.departure_at, f.duration, f.price, f.destination_airport, f.link
-            FROM fares f
+        f"""SELECT f.origin, f.departure_at, f.duration, f.price, f.destination_airport,
+                   f.link, f.source, f.observed_at
+            FROM current_fares f
             WHERE (f.destination_airport IN ({o}) OR f.destination IN ({o})) {keep}""",
         (*ORIGINS, *ORIGINS, max_minutes),
     ).fetchall()
@@ -112,41 +128,41 @@ def load_legs(conn, max_minutes):
 
 
 def build_candidates(outbound, back, args, daily_costs, blocked, visited):
-    """Pair each outbound flight with return flights that fit the stay length."""
-    # Index return legs by the city they leave from, sorted by departure time.
+    """Pair each outbound flight with return flights that fit the stay length.
+
+    Works in whole days, so Aviasales fares (with times) and ignav calendar prices
+    (dates only) can be paired with each other.
+    Nights = days between landing in X and flying home from X: land Fri, fly home Sun = 2.
+    """
+    # Index return legs by the city they leave from, sorted by departure date.
     returns = defaultdict(list)
-    for city, dep, dur, price, home, link in back:
-        returns[city].append((parse_time(dep), dur or 0, price, home, link))
+    for city, dep, dur, price, home, link, source, observed in back:
+        dep_day, arr_day = leg_dates(dep, dur)
+        returns[city].append((dep_day, arr_day, price, home, link, source, observed, dep))
     for city in returns:
         returns[city].sort(key=lambda r: r[0])
 
     start, end = args.start, args.end
     best = {}  # (city, outbound date, return date) -> cheapest candidate
 
-    for city, country, dep, dur, price, home, link in outbound:
+    for city, country, dep, dur, price, home, link, source, observed in outbound:
         if not is_new(country, visited) or city not in returns:
             continue
-        out_dep = parse_time(dep)
-        arrive = out_dep + timedelta(minutes=dur or 0)
-        if out_dep.date() < start:
+        out_day, arrive_day = leg_dates(dep, dur)
+        if out_day < start:
             continue
 
-        # Rough window first (a day of slack each side), exact night count below.
+        # Return flights leaving min_nights..max_nights days after we land.
         lst = returns[city]
-        times = [r[0] for r in lst]
-        lo = bisect.bisect_left(times, arrive + timedelta(days=args.min_nights - 1))
-        hi = bisect.bisect_right(times, arrive + timedelta(days=args.max_nights + 1))
+        days = [r[0] for r in lst]
+        lo = bisect.bisect_left(days, arrive_day + timedelta(days=args.min_nights))
+        hi = bisect.bisect_right(days, arrive_day + timedelta(days=args.max_nights))
 
-        for ret_dep, ret_dur, ret_price, ret_home, ret_link in lst[lo:hi]:
-            # Nights = calendar days between landing in X and flying home from X.
-            # Land Fri, fly home Sun = 2 nights (Fri and Sat).
-            nights = (ret_dep.date() - arrive.date()).days
-            if not args.min_nights <= nights <= args.max_nights:
+        for ret_day, ret_arrive_day, ret_price, ret_home, ret_link, ret_source, ret_observed, ret_dep in lst[lo:hi]:
+            nights = (ret_day - arrive_day).days
+            if ret_arrive_day > end:
                 continue
-            ret_arrive = ret_dep + timedelta(minutes=ret_dur)
-            if ret_arrive.date() > end:
-                continue
-            first_day, last_day = out_dep.date(), ret_arrive.date()
+            first_day, last_day = out_day, ret_arrive_day
             if any(first_day <= b_end and last_day >= b_start for b_start, b_end in blocked):
                 continue
 
@@ -160,8 +176,10 @@ def build_candidates(outbound, back, args, daily_costs, blocked, visited):
                     "out_price": price, "ret_price": ret_price,
                     "stay_cost": nights * daily, "total": total,
                     "home_out": home, "home_back": ret_home,
-                    "out_dep": out_dep, "ret_dep": ret_dep,
+                    "out_dep": dep, "ret_dep": ret_dep,
                     "out_link": link, "ret_link": ret_link,
+                    "out_label": price_label(source, observed),
+                    "ret_label": price_label(ret_source, ret_observed),
                 }
 
     # Keep the cheapest few per country so the solver stays fast.
@@ -285,13 +303,22 @@ def main():
     spent = sum(c["total"] for c in plan)
     label = "optimal" if status == cp_model.OPTIMAL else "best found in time limit"
     print(f"\nPlan ({label}): {len(plan)} new countries, about €{spent:.0f} of €{args.budget:.0f}\n")
+    conn = sqlite3.connect(DB_PATH)
     for c in plan:
         print(f"{c['first_day']:%a %d %b} -> {c['last_day']:%a %d %b}  {c['country']}  {c['city']}  "
-              f"{c['nights']} nights  ~€{c['total']:.0f}")
-        print(f"    flights €{c['out_price']:.0f} ({c['home_out']}) + €{c['ret_price']:.0f} ({c['home_back']}),"
-              f"  stay ~€{c['stay_cost']:.0f}")
+              f"{c['nights']} nights  ~€{c['total']:.0f}  (flights €{c['out_price'] + c['ret_price']:.0f}"
+              f" + stay ~€{c['stay_cost']:.0f})")
+        print(f"    out  €{c['out_price']:>4.0f}  {c['home_out']} -> {c['city']}  {c['out_label']}")
+        print(f"    back €{c['ret_price']:>4.0f}  {c['city']} -> {c['home_back']}  {c['ret_label']}")
+        print(f"    Book: {booking_link(c['out_link'], c['home_out'], c['city'], c['out_dep'])}")
+        print(f"          {booking_link(c['ret_link'], c['city'], c['home_back'], c['ret_dep'])}")
+        watch_route(conn, c["home_out"], c["city"], "maximizer")
+        watch_route(conn, c["city"], c["home_back"], "maximizer")
+    conn.commit()
+    conn.close()
     print(f"\nRemaining budget: about €{args.budget - spent:.0f}")
-    print("All prices are cached or estimated. Check fares before booking; edit costs.csv to match how you travel.")
+    print("Cached estimates can be days old, and live prices change too. Check before booking.")
+    print("Stay costs are rough estimates from costs.csv: edit it to match how you travel.")
 
 
 if __name__ == "__main__":

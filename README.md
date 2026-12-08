@@ -93,6 +93,8 @@ To refresh the route calendars as well, add `stopover_finder.py <city>` or
 - `maximizer.py`: trips that add the most new countries within a budget (OR-Tools)
 - `compare_markets.py`: compares how many fares each Aviasales market returns
 - `daily_fetch.bat`: runs `fetch_data.py` and logs to `fetch.log` (used by the scheduled task)
+- `ignav.py`: ignav.com client: live cheapest-dates calendars (direct flights) into `fares`, with a free-quota guard
+- `fill_ignav.py`: fills ignav calendars for home <-> 25 destinations (`--dry-run`, `--daily`, `--allow-paid`)
 - `ignav_test.py`: one-off test of the ignav.com live-price API (max 30 calls; needs `IGNAV_API_KEY` in `.env`; saves responses to the git-ignored `ignav_results/`)
 
 ## Where the data comes from
@@ -105,13 +107,41 @@ To refresh the route calendars as well, add `stopover_finder.py <city>` or
   much fuller than months further ahead.
 - Every call is recorded in the `fetch_log` table, which is how recent calls get skipped.
 
+## Live prices from ignav
+
+Aviasales gives cached prices for few days, mostly in the next month or two. ignav.com
+gives a live price for (almost) every day, months ahead. Setup: put `IGNAV_API_KEY=...`
+in `.env`. The first 1,000 requests are free (once); after that $2 per 1,000.
+
+```bash
+python fill_ignav.py --dry-run        # how many calls, and free requests left afterwards
+python fill_ignav.py                  # home <-> 25 cheapest new-country cities, 6 months (~324 calls)
+python stopover_finder.py ATH --ignav # also live calendars for hub -> ATH and home -> ATH (2 months)
+```
+
+- One call = one route for one month (up to 31 days), **direct flights only**.
+- A run is refused if it would leave fewer than 100 free requests (`--allow-paid` overrides).
+  A billing or key error stops the run at once.
+- Prices go into `fares` with `source = 'ignav'` and `observed_at`. Scripts read the
+  `current_fares` view: when ignav has a price for a route on a day, it replaces the
+  Aviasales prices for that route and day.
+- ignav prices have a date but no time, airline or duration. The route's usual direct
+  flight time is copied from Aviasales data when known; a direct flight with unknown
+  duration passes `--max-flight-hours`. With date-only legs the stopover stay is counted
+  in nights instead of hours.
+- Labels: "cached estimate" (Aviasales) or "live price, checked HH:MM (cheapest that day)"
+  (ignav, Copenhagen time).
+- Booking links always go to Aviasales, even for ignav prices.
+  **They don't earn commission yet:** see `TODO(affiliate)` in `fetch_data.py`.
+- Daily refresh of routes people used (`watched_routes`, next 2 months): set
+  `IGNAV_DAILY = True` in `ignav.py` once billing is set up. About $0.12 per route and
+  direction per month.
+
 ## Next steps
 
 The stopover finder and the country maximizer both work.
 
-1. **Denser fare data.** Route calendars helped, but months further ahead are still thin,
-   and comparing markets added almost nothing (all six returned the same fares).
-   Next ideas: search a few more permitted routes or endpoints, and refetch regularly as
-   the cache fills in.
+1. **Affiliate links.** Get a Travelpayouts project ID (needs a live site), then finish
+   `partner_link()` in `fetch_data.py` (see its TODO).
 2. **The website.** Put the tools behind a simple web page (FastAPI + React
    or Streamlit), hosted on Render.
