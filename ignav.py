@@ -19,7 +19,8 @@ from datetime import date, datetime, timedelta, timezone
 
 import requests
 
-from fetch_data import FRESH_DAYS, city_of, describe, log_fetch, max_age_days, recently_fetched
+from fetch_data import (FRESH_DAYS, city_of, describe, log_fetch, max_age_days, recently_fetched,
+                        refuse_on_website)
 
 # ---------- Settings ----------
 API = "https://ignav.com/api"
@@ -83,6 +84,7 @@ def eur(price):
 
 def post(conn, path, body, origin, destination, window_start):
     """POST to ignav once (one retry on 424/503). Returns (status, json)."""
+    refuse_on_website()
     for attempt in (1, 2):
         r = requests.post(f"{API}{path}", json=body, headers={"X-Api-Key": KEY}, timeout=60)
         data = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}

@@ -8,7 +8,7 @@ A tool for budget travelers who want to visit as many new countries as possible 
 - Revenue: affiliate links (flights, hostels, tours). No accounts or payments yet.
 
 ## About me
-Personal notes live in a git-ignored local file (not in the public repo).
+Personal notes live in a git-ignored local file (not in the public repo): @CLAUDE.local.md
 
 ## How I want you to work with me
 - **Write the code for me**, including the core algorithms. Then give me a short plain-language explanation of what you wrote and how it works.
@@ -31,12 +31,16 @@ Personal notes live in a git-ignored local file (not in the public repo).
 - Label every price: "cached estimate" (Aviasales) or "live price, checked HH:MM (cheapest that day)" (ignav, Copenhagen time).
 - Booking links always go to Aviasales (commission), even when the price came from ignav. Scripts read the `current_fares` view, not `fares`.
 - Always show an ignav `--dry-run` count before a real run; keep the free-quota buffer.
+- The website must never call an API: it reads site.db read-only and runs with SITE_MODE=1. The server holds no API keys.
+- The repo is public: no personal details in tracked files (those go in CLAUDE.local.md / my_visited.py, both git-ignored).
 - A "country" = one ISO 3166-1 alpha-2 code (plus XK for Kosovo). Territories with their own code (FO, GL, GI, HK, PR, ...) count as separate from their sovereign state.
 - Never suggest countries in `AVOID` (visited.py; RU and BY by default). All scripts use `is_new()` from visited.py.
 
 ## Files
 - `fetch_data.py` — pulls reference data and cached fares into `data.db`
-- `visited.py` — my visited countries (shared by all scripts)
+- `visited.py` — default visited (DK/SE), AVOID, is_new(); my real list is in git-ignored `my_visited.py`
+- `app.py` — Streamlit website (Render); reads only site.db via `site_data.py`
+- `export_site_db.py` — builds site.db from data.db, uploads it to GitHub Release `data-latest`
 - `explore.py` — cheapest new countries from home airports
 - `stopover_finder.py` — new countries to add as a stopover on the way to a destination
 - `maximizer.py` — set of trips that adds the most new countries within a budget (OR-Tools CP-SAT)

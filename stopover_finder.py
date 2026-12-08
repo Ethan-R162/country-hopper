@@ -197,6 +197,40 @@ def find_stopovers(conn, destination, months, min_hours, max_hours, max_minutes)
     return conn.execute(query, params).fetchall()
 
 
+# Destinations the website offers in its stopover tab (popular with students).
+# Their data is fetched locally (python stopover_finder.py <CODE> --ignore-visited).
+POPULAR_DESTINATIONS = ["ATH", "BCN", "LIS", "ROM", "IST", "PAR", "LON", "MAD", "DUB", "NAP"]
+
+
+def find_options(conn, destination, visited, months, min_hours=20, max_hours=96, max_extra=40,
+                 max_flight_hours=12):
+    """The stopover finder's core: the baseline price and the best option per new country.
+
+    Only READS the database (no API calls), so the website can use it too.
+    Returns (baseline, options): baseline is (price, source, observed_at) or None;
+    options is a list of rows (cheapest first), one per new country.
+    """
+    destination = destination.upper()
+    dest_country = country_of(conn, destination)
+    max_minutes = max_flight_hours * 60
+    baseline = cheapest_direct(conn, destination, months, max_minutes)
+    pairs = find_stopovers(conn, destination, months, min_hours, max_hours, max_minutes)
+
+    # Keep only new countries (not visited, not avoided, not the destination's own country),
+    # and only the cheapest option per country. Rows arrive sorted by total.
+    best = {}
+    for r in pairs:
+        country = r["hub_country"]
+        if not is_new(country, visited) or country == dest_country:
+            continue
+        if country not in best:
+            best[country] = r
+    options = list(best.values())
+    if baseline is not None:
+        options = [r for r in options if r["total"] - baseline[0] <= max_extra]
+    return baseline, options
+
+
 def country_of(conn, code):
     row = conn.execute("SELECT country_code FROM places WHERE code = ?", (code,)).fetchone()
     return row[0] if row else None
@@ -237,22 +271,8 @@ def main():
         conn.close()
         return
 
-    direct = cheapest_direct(conn, dest, args.months, max_minutes)
-    pairs = find_stopovers(conn, dest, args.months, args.min_hours, args.max_hours, max_minutes)
-
-    # Keep only new countries (not visited, not avoided, not the destination's own country),
-    # and only the cheapest option per country. Rows arrive sorted by total.
-    best = {}
-    for r in pairs:
-        country = r["hub_country"]
-        if not is_new(country, visited) or country == dest_country:
-            continue
-        if country not in best:
-            best[country] = r
-
-    results = list(best.values())
-    if direct is not None:
-        results = [r for r in results if r["total"] - direct[0] <= args.max_extra]
+    direct, results = find_options(conn, dest, visited, args.months, args.min_hours, args.max_hours,
+                                   args.max_extra, args.max_flight_hours)
 
     print()
     if direct is None:

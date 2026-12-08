@@ -1,0 +1,15 @@
+# Render Blueprint: creates the website service from this repo.
+# The server holds NO API keys: it only downloads site.db (see site_data.py).
+services:
+  - type: web
+    name: country-hopper
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements-site.txt
+    startCommand: streamlit run app.py --server.port $PORT --server.address 0.0.0.0
+    autoDeploy: true
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: SITE_MODE        # makes every API function refuse to run
+        value: "1"

@@ -82,8 +82,16 @@ PAGE_SIZE = 1000  # the API's maximum per page
 ANY = "*"         # stands for "every origin" or "every destination" in fetch_log
 
 
+def refuse_on_website():
+    """The website runs with SITE_MODE=1 and must only read its database: user requests
+    must never spend API quota. Every API call goes through a function that calls this."""
+    if os.environ.get("SITE_MODE") == "1":
+        raise RuntimeError("API calls are disabled on the website (SITE_MODE=1)")
+
+
 def get_json(url, params=None):
     """GET a URL and return the parsed JSON, failing loudly on HTTP errors."""
+    refuse_on_website()
     headers = {"X-Access-Token": TOKEN} if TOKEN else {}
     response = requests.get(url, params=params, headers=headers, timeout=30)
     response.raise_for_status()

@@ -1,0 +1,16 @@
+[browser]
+gatherUsageStats = false   # don't send usage statistics to Streamlit
+
+[server]
+headless = true
+
+[client]
+toolbarMode = "minimal"    # hide the developer menu from visitors
+
+[theme]
+base = "light"
+primaryColor = "#0F766E"   # teal
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F1F5F9"
+textColor = "#0F172A"
+font = "sans serif"

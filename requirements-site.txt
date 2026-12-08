@@ -1,0 +1,5 @@
+# What the website needs on Render (the local scripts use requirements.txt)
+streamlit>=1.40
+ortools>=9.8
+tzdata>=2024.1
+requests>=2.31

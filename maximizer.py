@@ -25,6 +25,8 @@ import csv
 import sqlite3
 from collections import defaultdict
 from datetime import date, datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
 
 from ortools.sat.python import cp_model
 
@@ -80,8 +82,8 @@ def fetch_round_trip_calendars(conn, args):
     run_calls(conn, calls, dry_run=args.dry_run, refresh=args.refresh)
 
 
-def load_daily_costs(path="costs.csv"):
-    with open(path, newline="") as f:
+def load_daily_costs(path=Path(__file__).with_name("costs.csv")):
+    with open(path, newline="", encoding="utf-8") as f:
         return {row["country_code"]: float(row["daily_eur"]) for row in csv.DictReader(f)}
 
 
@@ -239,6 +241,31 @@ def last_day_of(month):
     return first_of_next - timedelta(days=1)
 
 
+def plan_trips(conn, visited, budget, start, end, min_nights=2, max_nights=4, gap_days=3,
+               blocked=(), max_flight_hours=12, max_trips=0, time_limit=30):
+    """The maximizer's core: read fares, build round trips, choose the best set.
+
+    Only READS the database (no API calls), so the website can use it too.
+    Returns a dict: plan (list of trips, by date), spent, optimal (True if proven best),
+    candidates, countries (with any round trip), defaulted (countries using the
+    default daily cost).
+    """
+    settings = SimpleNamespace(budget=budget, start=start, end=end, min_nights=min_nights,
+                               max_nights=max_nights, gap_days=gap_days, max_trips=max_trips,
+                               time_limit=time_limit)
+    outbound, back = load_legs(conn, max_flight_hours * 60)
+    daily_costs = load_daily_costs()
+    candidates = build_candidates(outbound, back, settings, daily_costs, list(blocked), visited)
+    countries = {c["country"] for c in candidates}
+    result = {"plan": [], "spent": 0, "optimal": False, "candidates": len(candidates),
+              "countries": len(countries), "defaulted": sorted(countries - set(daily_costs))}
+    if candidates:
+        plan, status = optimize(candidates, settings)
+        result.update(plan=plan, spent=sum(c["total"] for c in plan),
+                      optimal=status == cp_model.OPTIMAL)
+    return result
+
+
 def parse_date(s):
     return date.fromisoformat(s)
 
@@ -280,28 +307,24 @@ def main():
         if args.dry_run:
             conn.close()
             return
-    outbound, back = load_legs(conn, args.max_flight_hours * 60)
+    result = plan_trips(conn, visited_set(args.ignore_visited), args.budget, args.start, args.end,
+                        args.min_nights, args.max_nights, args.gap_days, parse_blocked(args.blocked),
+                        args.max_flight_hours, args.max_trips, args.time_limit)
     conn.close()
 
-    daily_costs = load_daily_costs()
-    candidates = build_candidates(outbound, back, args, daily_costs, parse_blocked(args.blocked),
-                                  visited_set(args.ignore_visited))
-    countries = {c["country"] for c in candidates}
-    print(f"{len(candidates)} candidate trips covering {len(countries)} new countries")
-    defaulted = sorted(countries - set(daily_costs))
-    if defaulted:
-        print(f"No row in costs.csv, so used the €{DEFAULT_DAILY_EUR}/day default for: {', '.join(defaulted)}")
-    if not candidates:
+    print(f"{result['candidates']} candidate trips covering {result['countries']} new countries")
+    if result["defaulted"]:
+        print(f"No row in costs.csv, so used the €{DEFAULT_DAILY_EUR}/day default for: "
+              f"{', '.join(result['defaulted'])}")
+    if not result["candidates"]:
         print("No round trips found. Check that fetch_data.py pulled return fares (fares INTO CPH/MMX).")
         return
-
-    plan, status = optimize(candidates, args)
+    plan, spent = result["plan"], result["spent"]
     if not plan:
         print("No plan fits the budget and dates. Try a bigger budget or wider dates.")
         return
 
-    spent = sum(c["total"] for c in plan)
-    label = "optimal" if status == cp_model.OPTIMAL else "best found in time limit"
+    label = "optimal" if result["optimal"] else "best found in time limit"
     print(f"\nPlan ({label}): {len(plan)} new countries, about €{spent:.0f} of €{args.budget:.0f}\n")
     conn = sqlite3.connect(DB_PATH)
     for c in plan:

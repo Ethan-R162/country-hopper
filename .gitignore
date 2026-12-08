@@ -5,3 +5,7 @@ data.db
 __pycache__/
 fetch.log
 ignav_results/
+CLAUDE.local.md
+my_visited.py
+screenshots/
+site.db

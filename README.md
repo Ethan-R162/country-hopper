@@ -31,7 +31,8 @@ python maximizer.py --budget 3000      # the set of trips that adds the most new
 python compare_markets.py              # how many fares each market returns
 ```
 
-Put your own countries in `visited.py` first, and adjust the daily costs in `costs.csv`.
+Put your own countries in `my_visited.py` (git-ignored; copy the `VISITED = {...}` format from
+`visited.py`, which defaults to only DK and SE), and adjust the daily costs in `costs.csv`.
 `AVOID` in `visited.py` (Russia and Belarus by default) lists countries that are never suggested.
 
 `explore.py`, `stopover_finder.py` and `maximizer.py` take `--ignore-visited`, which treats
@@ -86,13 +87,17 @@ To refresh the route calendars as well, add `stopover_finder.py <city>` or
 ## Files
 
 - `fetch_data.py`: fetches reference data and cached fares into `data.db`; shared fetch helpers
-- `visited.py`: your visited countries (shared by all scripts)
+- `visited.py`: visited countries (default DK/SE), AVOID list, `is_new()`; `my_visited.py` (git-ignored) overrides it
 - `costs.csv`: rough daily cost per country in € (edit to match how you travel)
 - `explore.py`: cheapest new countries from home
 - `stopover_finder.py`: new countries to add as a stopover on the way to a destination
 - `maximizer.py`: trips that add the most new countries within a budget (OR-Tools)
 - `compare_markets.py`: compares how many fares each Aviasales market returns
 - `daily_fetch.bat`: runs `fetch_data.py` and logs to `fetch.log` (used by the scheduled task)
+- `app.py`: the website (Streamlit); reads only `site.db`
+- `site_data.py`: the website's data: downloads `site.db`, opens it read-only
+- `export_site_db.py`: builds `site.db` from `data.db` and uploads it to the GitHub Release `data-latest`
+- `render.yaml`, `requirements-site.txt`, `.streamlit/config.toml`: website hosting and settings
 - `ignav.py`: ignav.com client: live cheapest-dates calendars (direct flights) into `fares`, with a free-quota guard
 - `fill_ignav.py`: fills ignav calendars for home <-> 25 destinations (`--dry-run`, `--daily`, `--allow-paid`)
 - `ignav_test.py`: one-off test of the ignav.com live-price API (max 30 calls; needs `IGNAV_API_KEY` in `.env`; saves responses to the git-ignored `ignav_results/`)
@@ -136,6 +141,29 @@ python stopover_finder.py ATH --ignav # also live calendars for hub -> ATH and h
 - Daily refresh of routes people used (`watched_routes`, next 2 months): set
   `IGNAV_DAILY = True` in `ignav.py` once billing is set up. About $0.12 per route and
   direction per month.
+
+## The website
+
+`app.py` is a Streamlit site with two tabs: "Plan my trips" (the maximizer) and
+"Stopover finder". It's hosted on Render (`render.yaml`).
+
+- **It never calls an API.** It only reads `site.db`, opened read-only, and runs with
+  `SITE_MODE=1`, which makes every API function refuse to run. The server has no API keys.
+- **Data flow:** your computer fetches (`daily_fetch.bat`), then `export_site_db.py` builds
+  `site.db` (upcoming fares only, ~2 MB) and uploads it to the GitHub Release `data-latest`,
+  replacing the old copy. The site downloads it and checks for a new copy every 6 hours.
+  Uploading needs `GITHUB_TOKEN` in `.env` (fine-grained, this repo only, Contents: read and write).
+- **Stopover destinations** shown on the site: `POPULAR_DESTINATIONS` in `stopover_finder.py`.
+  Fetch their data with `python stopover_finder.py <CODE> --ignore-visited`.
+
+Run it locally:
+
+```bash
+python export_site_db.py --no-upload
+set SITE_MODE=1
+set SITE_DB_LOCAL=site.db
+streamlit run app.py
+```
 
 ## Next steps
 
