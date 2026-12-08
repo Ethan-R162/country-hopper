@@ -2,21 +2,25 @@
 Pull reference data and cached fares into a local SQLite database.
 
 Run it like this (from this folder):
-    python fetch_data.py
+    python fetch_data.py              # fetch outbound + return fares for every market
+    python fetch_data.py --dry-run    # only print the API calls it would make
+    python fetch_data.py --refresh    # ignore the 3-day "fetched recently" skip
 
 Your token is read from the TRAVELPAYOUTS_TOKEN environment variable,
 or from a .env file in this folder (TRAVELPAYOUTS_TOKEN=...).
 
-It creates data.db with three tables:
+It creates data.db with four tables:
     countries  - country code -> name
     places     - every city and airport code -> its country
-    fares      - cached one-way fares
+    fares      - cached one-way fares (from every endpoint and market, merged)
+    fetch_log  - which API calls were made and when, so we don't repeat them
 """
 
+import argparse
 import os
 import sqlite3
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import requests
 
@@ -34,12 +38,20 @@ ORIGINS = ("CPH", "MMX")  # Copenhagen, Malmö (airport codes)
 MONTHS = ["2027-01", "2027-02", "2027-03", "2027-04", "2027-05", "2027-06"]
 CURRENCY = "eur"
 # The cache is split by "market" (which country's users did the searches).
-# Try "dk", "se", "gb" and compare how many fares you get.
-MARKET = "dk"
+# Fares from every market listed are merged into one table; the PRIMARY KEY stops
+# duplicates. compare_markets.py (Dec 2026): dk, se, no, gb, de and us all returned
+# the same 273 outbound fares; merging all six added only 7 fares and 0 countries.
+# So one market is enough. Add more here if a future comparison shows otherwise.
+MARKETS = ["dk"]
+# Route calendars (one call per route per month) use just one market to keep calls down.
+CALENDAR_MARKET = "dk"
+FRESH_DAYS = 3        # skip a call made less than this many days ago
+SLEEP_SECONDS = 0.5   # pause between API requests
 # -------------------------------------------------------
 
 BASE = "https://api.travelpayouts.com"
 PAGE_SIZE = 1000  # the API's maximum per page
+ANY = "*"         # stands for "every origin" or "every destination" in fetch_log
 
 
 def get_json(url, params=None):
@@ -79,6 +91,18 @@ def create_tables(conn):
             fetched_at TEXT,
             PRIMARY KEY (origin_airport, destination_airport, departure_at, airline, flight_number)
         );
+        -- One row per API call we've made. A call that returned 0 fares still gets
+        -- a row, which is why we can't just look at fares.fetched_at.
+        CREATE TABLE IF NOT EXISTS fetch_log (
+            kind TEXT,                  -- 'dates' (prices_for_dates) or 'calendar' (grouped_prices)
+            origin TEXT,                -- '*' = any
+            destination TEXT,           -- '*' = any
+            month TEXT,
+            market TEXT,
+            fares INTEGER,              -- how many fares came back
+            fetched_at TEXT,
+            PRIMARY KEY (kind, origin, destination, month, market)
+        );
         """
     )
 
@@ -106,19 +130,69 @@ def load_reference_data(conn):
     print(f"Reference data: {len(countries)} countries, {len(cities)} cities, {len(airports)} airports")
 
 
-def fetch_fares(conn, month, origin=None, destination=None):
-    """Pull every cached one-way fare for `month`.
+def save_fares(conn, rows, currency):
+    """Insert fare rows (dicts from either endpoint) into the fares table."""
+    fetched_at = datetime.now(timezone.utc).isoformat()
+    conn.executemany(
+        """INSERT OR REPLACE INTO fares
+           (origin, origin_airport, destination, destination_airport, departure_at, price,
+            currency, airline, flight_number, transfers, duration, link, fetched_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        [
+            (
+                r.get("origin"),
+                r.get("origin_airport") or r.get("origin"),
+                r.get("destination"),
+                r.get("destination_airport") or r.get("destination"),
+                r.get("departure_at"),
+                r.get("price"),
+                currency,
+                r.get("airline"),
+                str(r.get("flight_number")),
+                r.get("transfers"),
+                r.get("duration") or r.get("duration_to"),
+                r.get("link"),
+                fetched_at,
+            )
+            for r in rows
+        ],
+    )
+
+
+def log_fetch(conn, kind, origin, destination, month, market, n_fares):
+    conn.execute(
+        "INSERT OR REPLACE INTO fetch_log VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (kind, origin or ANY, destination or ANY, month, market, n_fares,
+         datetime.now(timezone.utc).isoformat()),
+    )
+
+
+def recently_fetched(conn, kind, origin, destination, month, market, days=FRESH_DAYS):
+    """True if this exact call was made less than `days` days ago."""
+    row = conn.execute(
+        """SELECT fetched_at FROM fetch_log
+           WHERE kind = ? AND origin = ? AND destination = ? AND month = ? AND market = ?""",
+        (kind, origin or ANY, destination or ANY, month, market),
+    ).fetchone()
+    if not row:
+        return False
+    age = datetime.now(timezone.utc) - datetime.fromisoformat(row[0])
+    return age < timedelta(days=days)
+
+
+def fetch_fares(conn, month, origin=None, destination=None, market=CALENDAR_MARKET):
+    """Pull every cached one-way fare for `month` (prices_for_dates endpoint).
 
     Give an origin to get fares from there to everywhere,
     or a destination to get fares from everywhere to there.
     Results are paginated, so keep asking until a page comes back short.
+    Returns the list of fare rows.
     """
     if not origin and not destination:
         raise ValueError("Give an origin, a destination, or both")
 
     url = f"{BASE}/aviasales/v3/prices_for_dates"
-    fetched_at = datetime.now(timezone.utc).isoformat()
-    total = 0
+    all_rows = []
     page = 1
 
     while True:
@@ -126,7 +200,7 @@ def fetch_fares(conn, month, origin=None, destination=None):
             "departure_at": month,
             "one_way": "true",
             "currency": CURRENCY,
-            "market": MARKET,
+            "market": market,
             "sorting": "price",
             "unique": "false",
             "limit": PAGE_SIZE,
@@ -139,41 +213,93 @@ def fetch_fares(conn, month, origin=None, destination=None):
 
         payload = get_json(url, params)
         rows = payload.get("data", [])
-
-        conn.executemany(
-            """INSERT OR REPLACE INTO fares
-               (origin, origin_airport, destination, destination_airport, departure_at, price,
-                currency, airline, flight_number, transfers, duration, link, fetched_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            [
-                (
-                    r.get("origin"),
-                    r.get("origin_airport") or r.get("origin"),
-                    r.get("destination"),
-                    r.get("destination_airport") or r.get("destination"),
-                    r.get("departure_at"),
-                    r.get("price"),
-                    payload.get("currency", CURRENCY),
-                    r.get("airline"),
-                    str(r.get("flight_number")),
-                    r.get("transfers"),
-                    r.get("duration") or r.get("duration_to"),
-                    r.get("link"),
-                    fetched_at,
-                )
-                for r in rows
-            ],
-        )
-        total += len(rows)
+        save_fares(conn, rows, payload.get("currency", CURRENCY))
+        all_rows.extend(rows)
 
         if len(rows) < PAGE_SIZE:
             break
         page += 1
-        time.sleep(0.3)  # be polite to the API
+        time.sleep(SLEEP_SECONDS)
 
-    label = f"{origin or '*'} -> {destination or '*'}"
-    print(f"  {label} {month}: {total} fares")
+    log_fetch(conn, "dates", origin, destination, month, market, len(all_rows))
+    return all_rows
+
+
+def fetch_calendar(conn, origin, destination, month, market=CALENDAR_MARKET):
+    """Cheapest cached fare for each day of `month` on ONE route (grouped_prices endpoint).
+
+    The answer is a dict keyed by date ("2027-01-14": {fare}), so we take its values.
+    Note: the cache only holds what people searched, so near months fill up much
+    better than months far ahead.
+    """
+    params = {
+        "origin": origin,
+        "destination": destination,
+        "departure_at": month,
+        "group_by": "departure_at",
+        "currency": CURRENCY,
+        "market": market,
+    }
+    payload = get_json(f"{BASE}/aviasales/v3/grouped_prices", params)
+    rows = list((payload.get("data") or {}).values())
+    save_fares(conn, rows, payload.get("currency", CURRENCY))
+    log_fetch(conn, "calendar", origin, destination, month, market, len(rows))
+    return rows
+
+
+# ---------- Planning calls: count first, skip recent ones, then run ----------
+# A planned call is a tuple: (kind, origin, destination, month, market)
+# kind is "dates" or "calendar"; origin/destination may be None for "any".
+
+def describe(call):
+    kind, origin, destination, month, market = call
+    return f"{kind:<8} {origin or ANY:>3} -> {destination or ANY:<3}  {month}  market={market}"
+
+
+def run_calls(conn, calls, dry_run=False, refresh=False):
+    """Make the planned API calls, skipping any made in the last FRESH_DAYS days.
+
+    With dry_run, just print what would happen. Returns the number of fares fetched.
+    """
+    calls = list(dict.fromkeys(calls))  # drop exact duplicates, keep order
+    todo = [c for c in calls if refresh or not recently_fetched(conn, *c)]
+    skipped = len(calls) - len(todo)
+    minutes = len(todo) * (SLEEP_SECONDS + 0.7) / 60  # rough: pause + response time
+    print(f"API calls: {len(calls)} planned, {skipped} skipped (fetched in the last {FRESH_DAYS} days), "
+          f"{len(todo)} to make (~{minutes:.1f} min)")
+
+    if dry_run:
+        for c in todo[:25]:
+            print("   ", describe(c))
+        if len(todo) > 25:
+            print(f"    ... and {len(todo) - 25} more")
+        print("Dry run: no calls made.")
+        return 0
+
+    if todo:
+        require_token()
+    total = 0
+    for i, (kind, origin, destination, month, market) in enumerate(todo, 1):
+        if kind == "dates":
+            rows = fetch_fares(conn, month, origin=origin, destination=destination, market=market)
+        else:
+            rows = fetch_calendar(conn, origin, destination, month, market=market)
+        conn.commit()
+        total += len(rows)
+        if i % 20 == 0 or i == len(todo):
+            print(f"  {i}/{len(todo)} calls done, {total} fares so far")
+        time.sleep(SLEEP_SECONDS)
     return total
+
+
+def months_between(start, end):
+    """['2027-01', '2027-02', ...] for every month touched by the date range."""
+    months = []
+    y, m = start.year, start.month
+    while (y, m) <= (end.year, end.month):
+        months.append(f"{y}-{m:02d}")
+        y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+    return months
 
 
 def require_token():
@@ -182,21 +308,30 @@ def require_token():
 
 
 def main():
-    require_token()
+    parser = argparse.ArgumentParser(description="Fetch reference data and cached fares into data.db.")
+    parser.add_argument("--dry-run", action="store_true", help="print planned API calls, make none")
+    parser.add_argument("--refresh", action="store_true", help=f"don't skip calls from the last {FRESH_DAYS} days")
+    args = parser.parse_args()
+
     conn = sqlite3.connect(DB_PATH)
     create_tables(conn)
-    load_reference_data(conn)
-    conn.commit()
+    if not args.dry_run:
+        load_reference_data(conn)
+        conn.commit()
 
-    grand_total = 0
-    for origin in ORIGINS:
-        for month in MONTHS:
-            grand_total += fetch_fares(conn, month, origin=origin)
-            conn.commit()
-            time.sleep(0.3)
+    # For each home airport: fares OUT to everywhere, then fares BACK from everywhere
+    # (the maximizer needs both to build round trips).
+    calls = []
+    for market in MARKETS:
+        for home in ORIGINS:
+            for month in MONTHS:
+                calls.append(("dates", home, None, month, market))
+                calls.append(("dates", None, home, month, market))
 
+    total = run_calls(conn, calls, dry_run=args.dry_run, refresh=args.refresh)
     conn.close()
-    print(f"Done. {grand_total} fares saved to {DB_PATH}")
+    if not args.dry_run:
+        print(f"Done. {total} fares fetched into {DB_PATH}")
 
 
 if __name__ == "__main__":

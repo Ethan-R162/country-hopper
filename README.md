@@ -24,31 +24,53 @@ TRAVELPAYOUTS_TOKEN=your_token_here
 ## Run
 
 ```bash
-python fetch_data.py            # builds data.db (cities, airports, cached fares from CPH and MMX)
-python explore.py               # cheapest countries you haven't visited
-python stopover_finder.py ATH   # new countries to add on the way to Athens
+python fetch_data.py                   # builds data.db: places + cached fares out of and back into CPH/MMX
+python explore.py                      # cheapest countries you haven't visited
+python stopover_finder.py ATH          # new countries to add on the way to Athens
+python maximizer.py --budget 3000      # the set of trips that adds the most new countries
+python compare_markets.py              # how many fares each market returns
 ```
 
-Put your own countries in `visited.py` first.
+Put your own countries in `visited.py` first, and adjust the daily costs in `costs.csv`.
+
+Every script that calls the API takes `--dry-run` (print the planned calls, make none)
+and `--refresh` (don't skip calls made in the last 3 days). `stopover_finder.py` and
+`maximizer.py` also take `--no-fetch` (use only what's already in `data.db`).
 
 Stopover finder options: `--months 2027-03 2027-04`, `--max-extra 60` (€ above direct),
-`--min-hours 24 --max-hours 72` (how long you stay in the hub), `--no-fetch` (reuse saved data).
+`--min-hours 24 --max-hours 72` (how long you stay in the hub), `--max-hubs 10`.
 
-## Things to try once it runs
+Maximizer options: `--start 2027-02-01 --end 2027-05-31`, `--min-nights 2 --max-nights 4`,
+`--blocked 2027-03-15:2027-03-22` (dates to avoid), `--max-countries 15`
+and `--cities-per-country 2` (how many routes to fetch calendars for).
 
-- Change `MARKET` in `fetch_data.py` ("dk", "se", "gb", ...) and compare how many fares each returns.
-- Open `data.db` in a free viewer like DB Browser for SQLite and look around.
-- Note how old the fares are: these are cached prices, so treat them as estimates.
+## Files
+
+- `fetch_data.py`: fetches reference data and cached fares into `data.db`; shared fetch helpers
+- `visited.py`: your visited countries (shared by all scripts)
+- `costs.csv`: rough daily cost per country in € (edit to match how you travel)
+- `explore.py`: cheapest new countries from home
+- `stopover_finder.py`: new countries to add as a stopover on the way to a destination
+- `maximizer.py`: trips that add the most new countries within a budget (OR-Tools)
+- `compare_markets.py`: compares how many fares each Aviasales market returns
+
+## Where the data comes from
+
+- `prices_for_dates`: cached fares from one place to everywhere (or everywhere to one place),
+  roughly one per day.
+- `grouped_prices` ("route calendars"): the cheapest cached fare for each day on one route.
+  The stopover finder and maximizer fetch these for the routes they need.
+- The cache only holds what people have searched recently, so the next month or two are
+  much fuller than months further ahead.
+- Every call is recorded in the `fetch_log` table and skipped for 3 days afterwards.
 
 ## Next steps
 
-The stopover finder (`stopover_finder.py`) works. The country maximizer
-(choose the set of trips that adds the most new countries within a budget,
-using OR-Tools) is planned.
+The stopover finder and the country maximizer both work.
 
-1. **Denser fare data.** The cache returns only about one fare per day per
-   query, so the stopover finder rarely finds a home → hub and a hub → destination
-   flight a day or two apart. Compare markets (`MARKET` in `fetch_data.py`)
-   and other permitted endpoints to get more fares.
+1. **Denser fare data.** Route calendars helped, but months further ahead are still thin,
+   and comparing markets added almost nothing (all six returned the same fares).
+   Next ideas: search a few more permitted routes or endpoints, and refetch regularly as
+   the cache fills in.
 2. **The website.** Put the tools behind a simple web page (FastAPI + React
    or Streamlit), hosted on Render.

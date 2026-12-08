@@ -6,8 +6,14 @@ For a trip from home (CPH/MMX) to a destination C, it looks at every hub B and a
     cost only a little more than flying home -> C?
 It keeps hubs in countries you haven't visited and ranks them by extra cost.
 
+How it gets data (two steps, each skipping calls made in the last 3 days):
+    1. fares from everywhere into C, to learn which hubs fly there
+    2. route calendars (cheapest fare per day) for home -> hub, hub -> C and
+       home -> C, for up to --max-hubs hubs in new countries
+
 Examples:
     python stopover_finder.py ATH
+    python stopover_finder.py ATH --dry-run                  # count API calls, make none
     python stopover_finder.py ATH --months 2027-03 2027-04 --max-extra 60
     python stopover_finder.py LIS --min-hours 24 --max-hours 72 --no-fetch
 
@@ -16,22 +22,61 @@ Use city codes for the destination (ATH, LIS, ROM, MIL, LON...).
 
 import argparse
 import sqlite3
-import time
 
-from fetch_data import DB_PATH, MONTHS, ORIGINS, create_tables, fetch_fares, require_token
+from fetch_data import CALENDAR_MARKET, DB_PATH, MARKETS, MONTHS, ORIGINS, create_tables, run_calls
 from visited import VISITED
 
 AVIASALES = "https://www.aviasales.com"  # fares' `link` is relative to this site
 
 
-def fetch_inbound(conn, destination, months):
-    """Get cached fares from everywhere to the destination (the B -> C legs)."""
-    require_token()
-    print(f"Fetching fares into {destination}...")
+def pick_hubs(conn, destination, dest_country, max_hubs):
+    """Hubs in new countries that we can reach from home, best candidates first.
+
+    Returns a list of (hub city code, [home airports that fly there]).
+    Hubs already known to fly to the destination come first, then the
+    cheapest to reach from home.
+    """
+    o = ",".join("?" * len(ORIGINS))
+    rows = conn.execute(
+        f"""SELECT f.destination, p.country_code, f.origin_airport, MIN(f.price)
+            FROM fares f JOIN places p ON p.code = f.destination
+            WHERE f.origin_airport IN ({o})
+            GROUP BY f.destination, f.origin_airport""",
+        ORIGINS,
+    ).fetchall()
+    flies_to_dest = {r[0] for r in conn.execute(
+        "SELECT DISTINCT origin FROM fares WHERE destination = ? OR destination_airport = ?",
+        (destination, destination),
+    )}
+
+    homes, cheapest = {}, {}
+    for hub, country, home, price in rows:
+        if not country or country in VISITED or country == dest_country or hub == destination:
+            continue
+        homes.setdefault(hub, []).append(home)
+        cheapest[hub] = min(price, cheapest.get(hub, price))
+
+    order = sorted(homes, key=lambda h: (h not in flies_to_dest, cheapest[h]))
+    return [(hub, homes[hub]) for hub in order[:max_hubs]]
+
+
+def fetch_for_destination(conn, destination, dest_country, months, max_hubs, dry_run, refresh):
+    """Step 1: fares into C. Step 2: calendars for the legs that matter."""
+    print(f"Step 1: fares from everywhere into {destination}")
+    run_calls(conn, [("dates", None, destination, m, mk) for mk in MARKETS for m in months],
+              dry_run=dry_run, refresh=refresh)
+
+    hubs = pick_hubs(conn, destination, dest_country, max_hubs)
+    print(f"\nStep 2: calendars for {len(hubs)} hubs in new countries: {', '.join(h for h, _ in hubs) or 'none'}")
+    calls = []
     for month in months:
-        fetch_fares(conn, month, destination=destination)
-        conn.commit()
-        time.sleep(0.3)
+        for home in ORIGINS:  # the baseline: home -> C
+            calls.append(("calendar", home, destination, month, CALENDAR_MARKET))
+        for hub, hub_homes in hubs:
+            for home in hub_homes:
+                calls.append(("calendar", home, hub, month, CALENDAR_MARKET))
+            calls.append(("calendar", hub, destination, month, CALENDAR_MARKET))
+    run_calls(conn, calls, dry_run=dry_run, refresh=refresh)
 
 
 def cheapest_direct(conn, destination, months):
@@ -110,17 +155,24 @@ def main():
     parser.add_argument("--min-hours", type=float, default=20, help="shortest stay in the hub")
     parser.add_argument("--max-hours", type=float, default=96, help="longest stay in the hub")
     parser.add_argument("--top", type=int, default=15)
+    parser.add_argument("--max-hubs", type=int, default=10, help="hubs to fetch calendars for")
     parser.add_argument("--no-fetch", action="store_true", help="use data already in data.db")
+    parser.add_argument("--dry-run", action="store_true", help="print planned API calls, make none")
+    parser.add_argument("--refresh", action="store_true", help="don't skip recently fetched routes")
     args = parser.parse_args()
     dest = args.destination.upper()
 
     conn = sqlite3.connect(DB_PATH)
     create_tables(conn)
+    dest_country = country_of(conn, dest)
     if not args.no_fetch:
-        fetch_inbound(conn, dest, args.months)
+        fetch_for_destination(conn, dest, dest_country, args.months, args.max_hubs,
+                              args.dry_run, args.refresh)
+        if args.dry_run:
+            conn.close()
+            return
 
     direct = cheapest_direct(conn, dest, args.months)
-    dest_country = country_of(conn, dest)
     pairs = find_stopovers(conn, dest, args.months, args.min_hours, args.max_hours)
     conn.close()
 

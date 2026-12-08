@@ -35,4 +35,7 @@ Personal notes live in a git-ignored local file (not in the public repo).
 - `visited.py` — my visited countries (shared by all scripts)
 - `explore.py` — cheapest new countries from home airports
 - `stopover_finder.py` — new countries to add as a stopover on the way to a destination
+- `maximizer.py` — set of trips that adds the most new countries within a budget (OR-Tools CP-SAT)
+- `costs.csv` — rough daily cost per country in € (I adjust these by hand)
+- `compare_markets.py` — compares how many fares each Aviasales market returns
 - `README.md` — setup and run instructions
