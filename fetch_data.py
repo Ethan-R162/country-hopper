@@ -1,14 +1,16 @@
 """
-Step 1 of the project: pull reference data and cached fares into a local SQLite database.
+Pull reference data and cached fares into a local SQLite database.
 
 Run it like this (from this folder):
-    put TRAVELPAYOUTS_TOKEN=your_token_here in a .env file (git-ignored)
     python fetch_data.py
+
+Your token is read from the TRAVELPAYOUTS_TOKEN environment variable,
+or from a .env file in this folder (TRAVELPAYOUTS_TOKEN=...).
 
 It creates data.db with three tables:
     countries  - country code -> name
     places     - every city and airport code -> its country
-    fares      - cheapest cached one-way fares from your home airports
+    fares      - cached one-way fares
 """
 
 import os
@@ -17,18 +19,22 @@ import time
 from datetime import datetime, timezone
 
 import requests
-from dotenv import load_dotenv
 
-load_dotenv()  # copies the lines from .env into os.environ (only if not already set)
+try:  # load .env if python-dotenv is installed
+    from dotenv import load_dotenv
+
+    load_dotenv()
+except ImportError:
+    pass
 
 # ---------- Settings you will want to change ----------
 TOKEN = os.environ.get("TRAVELPAYOUTS_TOKEN")
 DB_PATH = "data.db"
-ORIGINS = ["CPH", "MMX"]  # Copenhagen, Malmö
+ORIGINS = ("CPH", "MMX")  # Copenhagen, Malmö (airport codes)
 MONTHS = ["2027-01", "2027-02", "2027-03", "2027-04", "2027-05", "2027-06"]
 CURRENCY = "eur"
 # The cache is split by "market" (which country's users did the searches).
-# The default is "ru". Try a few European ones and compare how many fares you get.
+# Try "dk", "se", "gb" and compare how many fares you get.
 MARKET = "dk"
 # -------------------------------------------------------
 
@@ -58,18 +64,20 @@ def create_tables(conn):
             kind TEXT                   -- 'city' or 'airport'
         );
         CREATE TABLE IF NOT EXISTS fares (
-            origin TEXT,
+            origin TEXT,                -- city code (e.g. MMA for Malmö)
+            origin_airport TEXT,        -- airport code (e.g. MMX)
             destination TEXT,
-            departure_at TEXT,
+            destination_airport TEXT,
+            departure_at TEXT,          -- ISO time with UTC offset
             price REAL,
             currency TEXT,
             airline TEXT,
             flight_number TEXT,
             transfers INTEGER,
             duration INTEGER,           -- minutes
-            link TEXT,                  -- relative Aviasales link; add the domain + your affiliate marker later
+            link TEXT,                  -- relative Aviasales link
             fetched_at TEXT,
-            PRIMARY KEY (origin, destination, departure_at, airline, flight_number)
+            PRIMARY KEY (origin_airport, destination_airport, departure_at, airline, flight_number)
         );
         """
     )
@@ -98,12 +106,16 @@ def load_reference_data(conn):
     print(f"Reference data: {len(countries)} countries, {len(cities)} cities, {len(airports)} airports")
 
 
-def fetch_fares(conn, origin, month):
-    """Pull every cached one-way fare from `origin` departing in `month`.
+def fetch_fares(conn, month, origin=None, destination=None):
+    """Pull every cached one-way fare for `month`.
 
-    Leaving out `destination` asks for fares to all destinations from that origin.
-    Results are paginated, so we keep asking for the next page until a page comes back short.
+    Give an origin to get fares from there to everywhere,
+    or a destination to get fares from everywhere to there.
+    Results are paginated, so keep asking until a page comes back short.
     """
+    if not origin and not destination:
+        raise ValueError("Give an origin, a destination, or both")
+
     url = f"{BASE}/aviasales/v3/prices_for_dates"
     fetched_at = datetime.now(timezone.utc).isoformat()
     total = 0
@@ -111,7 +123,6 @@ def fetch_fares(conn, origin, month):
 
     while True:
         params = {
-            "origin": origin,
             "departure_at": month,
             "one_way": "true",
             "currency": CURRENCY,
@@ -121,25 +132,32 @@ def fetch_fares(conn, origin, month):
             "limit": PAGE_SIZE,
             "page": page,
         }
+        if origin:
+            params["origin"] = origin
+        if destination:
+            params["destination"] = destination
+
         payload = get_json(url, params)
         rows = payload.get("data", [])
 
         conn.executemany(
             """INSERT OR REPLACE INTO fares
-               (origin, destination, departure_at, price, currency, airline, flight_number,
-                transfers, duration, link, fetched_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+               (origin, origin_airport, destination, destination_airport, departure_at, price,
+                currency, airline, flight_number, transfers, duration, link, fetched_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             [
                 (
                     r.get("origin"),
+                    r.get("origin_airport") or r.get("origin"),
                     r.get("destination"),
+                    r.get("destination_airport") or r.get("destination"),
                     r.get("departure_at"),
                     r.get("price"),
                     payload.get("currency", CURRENCY),
                     r.get("airline"),
                     str(r.get("flight_number")),
                     r.get("transfers"),
-                    r.get("duration"),
+                    r.get("duration") or r.get("duration_to"),
                     r.get("link"),
                     fetched_at,
                 )
@@ -153,14 +171,18 @@ def fetch_fares(conn, origin, month):
         page += 1
         time.sleep(0.3)  # be polite to the API
 
-    print(f"  {origin} {month}: {total} fares")
+    label = f"{origin or '*'} -> {destination or '*'}"
+    print(f"  {label} {month}: {total} fares")
     return total
 
 
-def main():
+def require_token():
     if not TOKEN:
-        raise SystemExit("Set TRAVELPAYOUTS_TOKEN first (see README).")
+        raise SystemExit("No token found. Put TRAVELPAYOUTS_TOKEN=... in your .env file (see README).")
 
+
+def main():
+    require_token()
     conn = sqlite3.connect(DB_PATH)
     create_tables(conn)
     load_reference_data(conn)
@@ -169,7 +191,7 @@ def main():
     grand_total = 0
     for origin in ORIGINS:
         for month in MONTHS:
-            grand_total += fetch_fares(conn, origin, month)
+            grand_total += fetch_fares(conn, month, origin=origin)
             conn.commit()
             time.sleep(0.3)
 

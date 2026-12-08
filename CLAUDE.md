@@ -11,11 +11,10 @@ A tool for budget travelers who want to visit as many new countries as possible 
 Personal notes live in a git-ignored local file (not in the public repo).
 
 ## How I want you to work with me
-- **Plan before coding.** For anything bigger than a small fix, describe the approach and wait for my OK.
-- **Explain every change**: what you changed, why, and any concept I might not know (in plain language).
-- **Keep changes small** so I can read them. Prefer simple, readable code over clever code.
-- **Don't write the core algorithms for me** (stopover finder, optimizer) unless I ask. Guide me with hints, review my code, and explain bugs instead.
-- Feel free to handle setup, config, deployment and environment errors directly — but tell me what you did.
+- **Write the code for me**, including the core algorithms. Then give me a short plain-language explanation of what you wrote and how it works.
+- **Plan before big changes.** For anything bigger than a small fix, describe the approach briefly and wait for my OK.
+- Prefer simple, readable code over clever code.
+- Handle setup, config, deployment and environment errors directly, and tell me what you did.
 - If you're unsure what I want, ask.
 
 ## Tech stack
@@ -29,8 +28,11 @@ Personal notes live in a git-ignored local file (not in the public repo).
 - No scraping or getting around API limits. Only use permitted data sources.
 - Prices are cached estimates: always label them that way in anything users see.
 - Separate-ticket routes must always show a clear risk warning.
+- A "country" = one ISO 3166-1 alpha-2 code (plus XK for Kosovo). Territories with their own code (FO, GL, GI, HK, PR, ...) count as separate from their sovereign state.
 
 ## Files
 - `fetch_data.py` — pulls reference data and cached fares into `data.db`
+- `visited.py` — my visited countries (shared by all scripts)
 - `explore.py` — cheapest new countries from home airports
+- `stopover_finder.py` — new countries to add as a stopover on the way to a destination
 - `README.md` — setup and run instructions
