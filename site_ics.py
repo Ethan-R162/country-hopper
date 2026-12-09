@@ -29,11 +29,13 @@ def fold(line):
     return (CRLF + " ").join(out)
 
 
-def plan_to_ics(plan, place, country_name, booking_link, warning):
+def plan_to_ics(plan, place, country_name, booking_link, warning, stay_links=None):
     """The .ics text for a plan.
 
     place(code) -> city name; country_name(code) -> country name;
-    booking_link(link, origin, destination, departure) -> URL; warning: separate-ticket text.
+    booking_link(link, origin, destination, departure) -> URL; warning: separate-ticket text;
+    stay_links(trip) -> [(city name, check_in, check_out, hostelworld URL, booking.com URL)],
+    optional: "find a hostel" links per stop.
     """
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Country Hopper//Trip plan//EN",
@@ -54,6 +56,12 @@ def plan_to_ics(plan, place, country_name, booking_link, warning):
             else:
                 desc.append(f"Flight €{leg['price']:.0f}, {route}, {when}, {leg['label']}.")
                 desc.append("Book: " + booking_link(leg["link"], leg["from"], leg["to"], str(leg["dep"])))
+        if stay_links:
+            desc.append("")
+            for city, check_in, check_out, hostelworld, booking in stay_links(trip):
+                desc.append(f"Find a hostel in {city} ({check_in:%d %b} to {check_out:%d %b}): "
+                            f"Hostelworld {hostelworld} or Booking.com {booking}")
+            desc.append("Stay costs in the plan are rough daily budgets, not hostel prices.")
         desc += ["", "Prices are estimates: check them before you book.", warning]
         uid = hashlib.sha1(f"{cities}{trip['first_day']}{trip['last_day']}".encode()).hexdigest()[:16]
         lines += [

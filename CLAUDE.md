@@ -57,6 +57,7 @@ Personal notes live in a git-ignored local file (not in the public repo): @CLAUD
 - `daily_task.py` / `register_daily_task.ps1` — hidden scheduled run (pythonw, wakes the PC, keeps it awake, retries 3x, skips if done today) and the task setup
 - `site_map.py` / `iso3.csv` — Plotly world map for the plan tab (XK → XKX)
 - `site_ics.py` — calendar (.ics) export of a plan
+- `hostels.py` — hostel_link() (Hostelworld city page, Booking.com with dates; TODO(affiliate)) and stays(trip)
 - `share.py` — plan inputs in URL query params (shareable plans, no accounts)
 - `slow_cpu_check.py` — times plans on a throttled CPU (Windows job object)
 - `tests/` — pytest tests for the core logic (`python -m pytest`)

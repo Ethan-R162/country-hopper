@@ -22,6 +22,7 @@ import streamlit as st
 import share
 import site_data
 from site_about import ABOUT_TEXT, contact_line
+from hostels import hostel_link, stays
 from site_ics import plan_to_ics
 from site_map import PLANNED_COLOR, VISITED_COLOR, world_map
 from fetch_data import MONTHS, USER_TZ, booking_link, price_label, upcoming_months
@@ -272,6 +273,22 @@ def trip_card(t):
         for col, name, leg in zip(cols, names, flights):
             col.link_button(name, booking_link(leg["link"], leg["from"], leg["to"], str(leg["dep"])),
                             use_container_width=True)
+        for city, check_in, check_out, hostelworld, booking in stay_links(t):
+            st.link_button(f"🛏️ Find a hostel in {city}", hostelworld, use_container_width=True)
+            st.caption(f"{check_in:%a %d %b} → {check_out:%a %d %b} · pick these dates on "
+                       f"Hostelworld · or [search Booking.com with the dates]({booking})")
+        st.caption("Stay costs in the plan are rough daily budgets, not hostel prices.")
+
+
+def stay_links(trip):
+    """[(city name, check_in, check_out, Hostelworld URL, Booking.com URL)] for each stop."""
+    links = []
+    for city, country, check_in, check_out in stays(trip):
+        name, country_name = place(city), countries.get(country, country)
+        links.append((name, check_in, check_out,
+                      hostel_link("hostelworld", name, country, country_name, check_in, check_out),
+                      hostel_link("booking", name, country, country_name, check_in, check_out)))
+    return links
 
 
 # ---------- Page ----------
@@ -419,7 +436,7 @@ with plan_tab:
             show_map(set(args[0]), plan)
             ics = plan_to_ics(plan, place, lambda c: countries.get(c, c), booking_link,
                               "Separate tickets: if one flight or bus is late and you miss the "
-                              "next, nobody owes you a new ticket.")
+                              "next, nobody owes you a new ticket.", stay_links)
             st.download_button("📅 Add to calendar (.ics)", ics, file_name="country-hopper-plan.ics",
                                mime="text/calendar", use_container_width=True,
                                help="One event per trip, with the flights and booking links.")

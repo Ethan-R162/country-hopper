@@ -171,6 +171,7 @@ schedule; all other city-to-city routes once a week. That's about 450 Aviasales 
 - `site_data.py`: the website's data: downloads `site.db`, opens it read-only
 - `site_map.py`: the world map on the plan tab (Plotly); `iso3.csv` maps country codes for it (XK → XKX)
 - `site_ics.py`: builds the "Add to calendar" `.ics` file
+- `hostels.py`: "Find a hostel" links (Hostelworld city page, Booking.com with dates) per stop
 - `share.py`: puts the plan inputs in the URL and reads them back
 - `slow_cpu_check.py`: times a few plans on a throttled CPU (Windows), like a small server
 - `tests/`, `pytest.ini`: tests for the core logic (`python -m pytest`)
@@ -236,6 +237,13 @@ python stopover_finder.py ATH --ignav # also live calendars for hub -> ATH and h
 A plan is cut off after 6.5 seconds (`SITE_PLAN_SECONDS`) (the best plan found so far is shown). On Render,
 `SOLVER_WORKERS=1` keeps the solver to one thread; `slow_cpu_check.py` checks that plans
 stay under 10 seconds on a slow CPU. The site warns when `site.db` is more than 3 days old.
+
+Every stop of a planned trip gets a **"Find a hostel in <city>"** button (Hostelworld) and a
+smaller Booking.com link, also in the calendar file. Both are built by `hostel_link()` in
+`hostels.py` (one place to switch to affiliate links: see its `TODO(affiliate)`).
+Booking.com links carry the city and the check-in/check-out dates. Hostelworld links open the
+city page, where you pick the dates: Hostelworld only takes dates with its own numeric city ID,
+which we don't have. Stay costs in plans are rough daily budgets, not hostel prices.
 
 At the bottom, a collapsible **About** section (text in `site_about.py`) explains how it works
 and where prices come from, and has the affiliate disclosure and a privacy note. The contact
