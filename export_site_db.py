@@ -68,6 +68,10 @@ def build(path=SITE_DB):
         ground = {row[k].strip() for row in csv.DictReader(f) for k in ("from_city", "to_city")}
     out.execute("INSERT INTO places SELECT * FROM src.places WHERE kind = 'city' AND code IN (%s) "
                 "AND code NOT IN (SELECT code FROM places)" % ",".join("?" * len(ground)), sorted(ground))
+    known = {r[0] for r in out.execute("SELECT code FROM places")}
+    if ground - known:
+        print(f"Warning: ground_links.csv has city codes not in places (rows ignored on the map "
+              f"and in trip names): {', '.join(sorted(ground - known))}")
     n = out.execute("SELECT COUNT(*) FROM current_fares").fetchone()[0]
     out.executemany("INSERT INTO meta VALUES (?, ?)", [
         ("exported_at", datetime.now(timezone.utc).isoformat()),
