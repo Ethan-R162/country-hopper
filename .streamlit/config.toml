@@ -3,14 +3,40 @@ gatherUsageStats = false   # don't send usage statistics to Streamlit
 
 [server]
 headless = true
+enableStaticServing = true  # serves static/ at /app/static/ (font, favicon, preview image)
 
 [client]
 toolbarMode = "minimal"    # hide the developer menu from visitors
 
+# One theme, two palettes: visitors get light or dark from their device setting.
+# Font: Inter, served from static/fonts (no Google Fonts request, so no visitor data leaves us).
 [theme]
-base = "light"
-primaryColor = "#0F766E"   # teal
+font = "Inter, sans-serif"
+headingFont = "Inter, sans-serif"
+headingFontWeights = [700, 700, 650, 600, 600, 600]
+baseRadius = "0.75rem"
+buttonRadius = "0.6rem"
+showWidgetBorder = true
+linkUnderline = false
+
+[[theme.fontFaces]]
+family = "Inter"
+url = "app/static/fonts/InterVariable.woff2"
+weight = "100 900"
+style = "normal"
+
+[theme.light]
+primaryColor = "#0F766E"            # teal 700: 5.5:1 on white
 backgroundColor = "#FFFFFF"
-secondaryBackgroundColor = "#F1F5F9"
+secondaryBackgroundColor = "#F4F6F8"
 textColor = "#0F172A"
-font = "sans serif"
+borderColor = "#E2E8F0"
+linkColor = "#0F766E"
+
+[theme.dark]
+primaryColor = "#2DD4BF"            # teal 400: readable on the dark background
+backgroundColor = "#0B1220"
+secondaryBackgroundColor = "#131C2E"
+textColor = "#E5E9F0"
+borderColor = "#243049"
+linkColor = "#5EEAD4"

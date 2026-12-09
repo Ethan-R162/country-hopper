@@ -19,12 +19,14 @@ from urllib.parse import urlencode
 
 import streamlit as st
 
+import brand
 import share
+import site_style as ui
 import site_data
 from site_about import ABOUT_TEXT, contact_line
 from hostels import hostel_link, stays
 from site_ics import plan_to_ics
-from site_map import PLANNED_COLOR, VISITED_COLOR, world_map
+from site_map import PLANNED_COLOR, PLANNED_COLOR_DARK, VISITED_COLOR, world_map
 from fetch_data import MONTHS, USER_TZ, booking_link, price_label, upcoming_months
 from explore import cheapest_new_countries
 from maximizer import SITE_PLAN_SECONDS, last_day_of, load_legs, plan_trips
@@ -32,11 +34,15 @@ from stopover_finder import POPULAR_DESTINATIONS, find_options
 from homes import DEFAULT_HOME, get_home, site_homes
 from visited import AVOID
 
-st.set_page_config(page_title="Country Hopper", page_icon="✈️", layout="centered")
-# Less empty space above the title (noticeable on phones).
-# Hide the link icon Streamlit puts next to headings (it looks like a button on trip cards).
-st.markdown("<style>.block-container {padding-top: 2rem;} "
-            "[data-testid='stHeaderActionElements'] {display: none;}</style>", unsafe_allow_html=True)
+st.set_page_config(page_title=brand.NAME, page_icon="static/favicon.png", layout="centered")
+# The visitor's theme (light or dark, from their device); our CSS follows it.
+THEME = getattr(getattr(st.context, "theme", None), "type", None) or "light"
+st.markdown(ui.css(THEME), unsafe_allow_html=True)
+
+
+def html_block(markup):
+    st.markdown(markup, unsafe_allow_html=True)
+
 
 HOME_NAMES = {"CPH": "Copenhagen", "MMX": "Malmö", "MMA": "Malmö",
               "ARN": "Stockholm Arlanda", "NYO": "Stockholm Skavsta"}
@@ -255,12 +261,28 @@ def show_map(visited_codes, plan):
             if s["city"] in city_points:
                 points[s["country"]] = city_points[s["city"]]
     whole = st.toggle("Show the whole world", key="whole_world")
-    fig = world_map(visited_codes, planned, countries, points, whole_world=whole)
+    dark = THEME == "dark"
+    fig = world_map(visited_codes, planned, countries, points, whole_world=whole, dark=dark)
     st.plotly_chart(fig, use_container_width=True,
                     config={"displayModeBar": False, "scrollZoom": False, "staticPlot": False})
-    st.markdown(f'<span style="color:{PLANNED_COLOR}">■</span> New countries in this plan &nbsp; '
-                f'<span style="color:{VISITED_COLOR}">■</span> Visited',
-                unsafe_allow_html=True)
+    planned_color = PLANNED_COLOR_DARK if dark else PLANNED_COLOR
+    html_block(f'<div class="ch-legend"><span class="sw" style="background:{planned_color}"></span>'
+               f'New countries in this plan &nbsp;&nbsp; <span class="sw" style="background:'
+               f'{VISITED_COLOR}"></span>Visited</div>')
+
+
+def leg_row(i, leg, n_legs):
+    """(icon, what, when, amount) for one leg in a trip card's list."""
+    route = f"{place(leg['from'])} → {place(leg['to'])}"
+    if leg["kind"] == "ground":
+        return ("🚆", route, f"{day_text(leg['dep'])} · train/bus ≈ {leg['hours']:g} h · {leg['label']}",
+                euros(leg["price"]))
+    icon = "🛫" if i == 0 else "🛬" if i == n_legs - 1 else "✈️"
+    return (icon, route, f"{day_text(leg['dep'])} · {leg['label']}", euros(leg["price"]))
+
+
+def trip_title(t):
+    return " + ".join(f"{flag(k)} {countries.get(k, k)}" for k in t["countries"])
 
 
 def trip_card(t):
@@ -268,37 +290,36 @@ def trip_card(t):
     stops, legs = t["stops"], t["legs"]
     multi = len(stops) > 1
     with st.container(border=True):
-        st.markdown("#### " + " + ".join(
-            f"{flag(s['country'])} {countries.get(s['country'], s['country'])}" for s in stops))
-        where = " → ".join(place(s["city"]) for s in stops)
-        st.markdown(f"{where}  \n{t['first_day']:%a %d %b} → {t['last_day']:%a %d %b} · "
-                    f"**{nights_text(t['nights'])}** · about **{euros(t['total'])}**")
+        html_block(ui.trip_head(trip_title(t), euros(t["total"])))
+        cities = " → ".join(place(s["city"]) for s in stops)
+        html_block(f'<div class="ch-meta">{ui.e(cities)}<br>{t["first_day"]:%a %d %b} – '
+                   f'{t["last_day"]:%a %d %b} · {nights_text(t["nights"])}</div>')
+        html_block(ui.legs_list([leg_row(i, leg, len(legs)) for i, leg in enumerate(legs)]))
         parts = [f"Flights {euros(t['flight_cost'])}"]
         if t["ground_cost"]:
             parts.append(f"train/bus ≈ {euros(t['ground_cost'])}")
         parts.append(f"stay ≈ {euros(t['stay_cost'])} (rough daily budget)")
-        stays = " · ".join(f"{nights_text(s['nights'])} {place(s['city'])}" for s in stops)
-        st.caption(" + ".join(parts) + (f"  \n{stays}" if multi else ""))
-        st.markdown("  \n".join(leg_line(i, leg, len(legs)) for i, leg in enumerate(legs)))
-        st.caption(why_text(t))
+        st.caption(" + ".join(parts))
+        html_block(f'<div class="ch-why">{ui.e(why_text(t))}</div>')
         for leg in legs:
             if leg["kind"] == "ground" and leg.get("note"):
                 st.caption(f"🚆 {place(leg['from'])} → {place(leg['to'])}: {leg['note']}")
         if multi:
             st.warning("**Separate tickets.** If one flight or bus is late and you miss the next, "
                        "nobody owes you a new ticket. Leave time between legs.", icon="⚠️")
-        flights = [leg for leg in legs if leg["kind"] == "flight"]
-        names = (["Book outbound", "Book return"] if len(flights) == 2 and not multi
-                 else [f"Book flight {i + 1}" for i in range(len(flights))])
-        cols = st.columns(len(flights))
-        for col, name, leg in zip(cols, names, flights):
-            col.link_button(name, booking_link(leg["link"], leg["from"], leg["to"], str(leg["dep"])),
-                            use_container_width=True)
-        for city, check_in, check_out, hostelworld, booking in stay_links(t):
-            st.link_button(f"🛏️ Find a hostel in {city}", hostelworld, use_container_width=True)
-            st.caption(f"{check_in:%a %d %b} → {check_out:%a %d %b} · pick these dates on "
-                       f"Hostelworld · or [search Booking.com with the dates]({booking})")
-        st.caption("Stay costs in the plan are rough daily budgets, not hostel prices.")
+        with st.expander("Book flights and find a hostel"):
+            flights = [leg for leg in legs if leg["kind"] == "flight"]
+            names = (["Book outbound", "Book return"] if len(flights) == 2 and not multi
+                     else [f"Book flight {i + 1}" for i in range(len(flights))])
+            cols = st.columns(len(flights))
+            for col, name, leg in zip(cols, names, flights):
+                col.link_button(name, booking_link(leg["link"], leg["from"], leg["to"], str(leg["dep"])),
+                                use_container_width=True)
+            for city, check_in, check_out, hostelworld, booking in stay_links(t):
+                st.link_button(f"🛏️ Find a hostel in {city}", hostelworld, use_container_width=True)
+                st.caption(f"{check_in:%a %d %b} → {check_out:%a %d %b} · pick these dates on "
+                           f"Hostelworld · or [search Booking.com with the dates]({booking})")
+            st.caption("Stay costs in the plan are rough daily budgets, not hostel prices.")
 
 
 def stay_links(trip):
@@ -329,11 +350,12 @@ def place(code):
     return HOME_NAMES.get(code) or places.get(code) or code
 
 
-st.markdown("## ✈️ Country Hopper")
-st.markdown("**Find the cheapest way to visit new countries**, "
-            "including extra countries you can add on the way.")
-st.caption("Prices are estimates: *cached estimates* can be days old, and even *live prices* "
-           f"change quickly. Always check the price before you book. {updated_text(info)}")
+html_block(ui.brand_bar())
+example = ui.parse_example(info.get(f"example_{DEFAULT_HOME}"))
+html_block(ui.hero(example + (get_home(DEFAULT_HOME).name,) if example else None))
+html_block('<div class="ch-note">Prices are estimates: <i>cached estimates</i> can be days old, '
+           'and even <i>live prices</i> change quickly. Always check the price before you book. '
+           f'{ui.e(updated_text(info))}</div>')
 age = data_age_days(info)
 if age is not None and age > 3:
     st.warning(f"The flight data is {age:.0f} days old, so prices and dates may have changed a lot. "
@@ -374,13 +396,13 @@ visited = st.multiselect(
 )
 visited_key = tuple(sorted(set(visited) | home.countries))  # home countries always count
 
-plan_tab, cheapest_tab, stopover_tab = st.tabs(["🗺️ Plan trips", "💸 Cheapest", "🔀 Stopovers"])
+plan_tab, cheapest_tab, stopover_tab = st.tabs(["Plan trips", "Cheapest flights", "Stopovers"])
 
 # ---------- Tab 1: maximizer ----------
 
 with plan_tab:
-    st.markdown("Pick a budget and dates, and we'll choose the trips from home that "
-                "add the **most new countries**, including trips through 2 or 3 countries.")
+    st.caption("Pick a budget and dates, and we'll choose the trips from home that "
+               "add the most new countries, including trips through 2 or 3 countries.")
     for key, default in (("budget", 1500), ("window", (tomorrow, data_end)), ("nights", (2, 8)),
                          ("per_trip", 3), ("min_country", 1)):
         st.session_state.setdefault(key, default)
@@ -446,15 +468,20 @@ with plan_tab:
             result = cached_plan(*args, version)
         plan = result["plan"]
         if result["weekday_rules_block"]:
-            st.info("No trips fit your day choices. Try allowing more departure or return days.")
+            html_block(ui.empty_state("📅", "No trips fit those days",
+                                      "Try allowing more departure or return days."))
         elif not result["candidates"]:
-            st.info("No round trips found for those dates. Try a wider date range.")
+            html_block(ui.empty_state("🔍", "No trips found for those dates",
+                                      "Try a wider date range, or fewer countries on your visited list."))
         elif not plan:
-            st.info("Nothing fits that budget. Try a bigger budget or more flexible dates.")
+            html_block(ui.empty_state("💶", "Nothing fits that budget yet",
+                                      "Try a bigger budget or more flexible dates."))
         else:
             n_countries = sum(len(t["countries"]) for t in plan)
-            st.success(f"**{n_countries} new countries** in {len(plan)} trips for about "
-                       f"**{euros(result['spent'])}** of your {euros(budget)}")
+            html_block(ui.section("Your plan"))
+            html_block(ui.stats([(str(n_countries), "new countries", True),
+                                 (str(len(plan)), "trips" if len(plan) != 1 else "trip", False),
+                                 (euros(result["spent"]), f"of your {euros(budget)}", False)]))
             show_map(set(args[0]), plan)
             ics = plan_to_ics(plan, place, lambda c: countries.get(c, c), booking_link,
                               "Separate tickets: if one flight or bus is late and you miss the "
@@ -467,6 +494,7 @@ with plan_tab:
                     st.code(st.session_state["share_url"], language=None, wrap_lines=True)
                     st.caption("The link holds your choices, not the prices: opened later, it "
                                "plans again with the latest flight data.")
+            html_block(ui.section("Your trips"))
             for t in plan:
                 trip_card(t)
             st.caption(f"Remaining budget: about {euros(budget - result['spent'])}. "
@@ -475,13 +503,13 @@ with plan_tab:
 # ---------- Tab 2: cheapest new countries ----------
 
 with cheapest_tab:
-    st.markdown(f"The **cheapest one-way flight** from {home.name} to each country "
-                "you haven't visited yet, cheapest first.")
+    st.caption(f"The cheapest one-way flight from {home.name} to each country "
+               "you haven't visited yet, cheapest first.")
     with st.spinner("Finding the cheapest flights…"):
         cheapest = cached_cheapest(visited_key, home.airports, version)
     if not cheapest:
-        st.info("No flights to new countries in the data right now. Try removing a country "
-                "from your visited list.")
+        html_block(ui.empty_state("🧭", "No flights to new countries right now",
+                                  "Try removing a country from your visited list."))
     shown = 20
     for i, r in enumerate(cheapest):
         if i == shown:
@@ -492,10 +520,10 @@ with cheapest_tab:
             stops = ""
             if r["transfers"] is not None:
                 stops = {0: "direct", 1: "1 stop"}.get(r["transfers"], f"{r['transfers']} stops")
-            st.markdown(f"**{flag(r['country'])} {name}** · {place(r['destination'])}  "
-                        + chr(10) + f"from **{euros(r['price'])}** one-way · {place(r['origin'])} → "
-                        f"{place(r['destination'])} · {day_text(r['departure_at'])}"
-                        + (f" · {stops}" if stops else "") + f" · *{r['label']}*")
+            html_block(ui.trip_head(f"{flag(r['country'])} {name}", euros(r["price"]), "one-way from"))
+            html_block(f'<div class="ch-meta">{ui.e(place(r["origin"]))} → '
+                       f'{ui.e(place(r["destination"]))} · {ui.e(day_text(r["departure_at"]))}'
+                       + (f" · {ui.e(stops)}" if stops else "") + f"<br>{ui.e(r['label'])}</div>")
             st.link_button("Book", booking_link(r["link"], r["origin"], r["destination"],
                                                 r["departure_at"]), use_container_width=True)
     if cheapest:
@@ -505,11 +533,11 @@ with cheapest_tab:
 # ---------- Tab 3: stopover finder ----------
 
 with stopover_tab:
-    st.markdown("Already going somewhere? Stop for a night or more in a **new country on the way**, "
-                "often for little or no extra cost.")
+    st.caption("Already going somewhere? Stop for a night or more in a new country on the way, "
+               "often for little or no extra cost.")
     dests = stopover_destinations(home.airports, version)
     if not dests:
-        st.info("No stopover data right now.")
+        html_block(ui.empty_state("🛬", "No stopover data right now", "Please check back later."))
     else:
         dest = st.selectbox("Where are you going?", dests,
                             format_func=lambda d: f"{place(d)} ({d})")
@@ -520,9 +548,9 @@ with stopover_tab:
             st.markdown(f"Flying from home to {place(dest)}: from **{euros(baseline[0])}** "
                         f"({price_label(baseline[1], baseline[2])}).")
         if not options:
-            st.info(f"No stopovers in a new country found on the way to {place(dest)} right now. "
-                    "Try another destination, or check your visited list: countries you've "
-                    "been to are skipped.")
+            html_block(ui.empty_state("🧳", f"No new-country stopovers on the way to {place(dest)}",
+                                      "Try another destination, or check your visited list: "
+                                      "countries you've been to are skipped."))
         for o in options:
             with st.container(border=True):
                 diff = ""
@@ -530,10 +558,10 @@ with stopover_tab:
                     d = o["total"] - baseline[0]
                     diff = (f" · **{euros(-d)} cheaper** than flying direct" if d < 0
                             else f" · {euros(d)} more than flying direct")
-                st.markdown(f"#### {flag(o['hub_country'])} {o['hub_country_name'] or o['hub_country']}"
-                            f" via {o['hub_name'] or o['hub']}")
                 stay = f"{o['stop_hours']:.0f} hours" if o["in_hours"] else nights_text(o["stop_nights"])
-                st.markdown(f"Total **{euros(o['total'])}**{diff} · stay {stay}")
+                html_block(ui.trip_head(f"{flag(o['hub_country'])} {o['hub_country_name'] or o['hub_country']}"
+                                        f" via {o['hub_name'] or o['hub']}", euros(o["total"]), "total"))
+                st.markdown(f"Stay {stay}{diff}")
                 st.markdown(
                     f"1️⃣ {euros(o['leg1_price'])} · {place(o['home'])} → {place(o['hub'])} · "
                     f"{day_text(o['leg1_departs'])} · *{price_label(o['leg1_source'], o['leg1_observed'])}*  \n"
@@ -550,6 +578,6 @@ st.caption("Booking links go to Aviasales. Prices come from Aviasales (cached) a
            "and are estimates, not offers. Stay costs are rough daily budgets. "
            "We don't suggest Russia or Belarus.")
 
-with st.expander("ℹ️ About Country Hopper"):
+with st.expander(f"About {brand.NAME}"):
     st.markdown(ABOUT_TEXT)
     st.markdown(contact_line(os.environ.get("SITE_CONTACT", "")))

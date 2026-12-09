@@ -5,7 +5,7 @@ services:
     name: country-hopper
     runtime: python
     plan: free
-    buildCommand: pip install -r requirements-site.txt
+    buildCommand: pip install -r requirements-site.txt && python patch_streamlit_head.py   # title, favicon, link-preview tags
     startCommand: streamlit run app.py --server.port $PORT --server.address 0.0.0.0
     autoDeploy: true
     envVars:

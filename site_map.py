@@ -14,6 +14,7 @@ import plotly.graph_objects as go
 
 VISITED_COLOR = "#94A3B8"   # slate grey
 PLANNED_COLOR = "#0F766E"   # the site's teal
+PLANNED_COLOR_DARK = "#14B8A6"  # brighter teal for the dark theme
 ISO3 = {}
 with open(Path(__file__).with_name("iso3.csv"), newline="", encoding="utf-8") as f:
     for row in csv.DictReader(f):
@@ -29,17 +30,20 @@ SMALL = {
 }
 
 
-def world_map(visited, planned, names, points, whole_world=False):
+def world_map(visited, planned, names, points, whole_world=False, dark=False):
     """A Plotly figure.
 
     visited, planned: sets of 2-letter codes. names: {code: country name}.
     points: {code: (lat, lon)} for the dots and for zooming in on the plan.
     whole_world: False zooms to the planned countries (better on a phone).
+    dark: colours for the dark theme.
     """
+    edge, border, land = (("#0B1220", "#243049", "#1A2438") if dark
+                          else ("white", "#E2E8F0", "#F1F5F9"))
     visited = set(visited) - set(planned)
     fig = go.Figure()
-    for codes, color, label in ((visited, VISITED_COLOR, "Visited"),
-                                (planned, PLANNED_COLOR, "In this plan")):
+    for codes, color, label in ((visited, "#64748B" if dark else VISITED_COLOR, "Visited"),
+                                (planned, PLANNED_COLOR_DARK if dark else PLANNED_COLOR, "In this plan")):
         codes = sorted(c for c in codes if c in ISO3)
         if not codes:
             continue
@@ -47,17 +51,17 @@ def world_map(visited, planned, names, points, whole_world=False):
             locations=[ISO3[c] for c in codes], z=[1] * len(codes),
             text=[names.get(c, c) for c in codes], hovertemplate="%{text}<extra>" + label + "</extra>",
             colorscale=[[0, color], [1, color]], showscale=False,
-            marker_line_color="white", marker_line_width=0.5, name=label))
+            marker_line_color=edge, marker_line_width=0.5, name=label))
         dots = [c for c in codes if c in SMALL and c in points]
         if dots:
             fig.add_trace(go.Scattergeo(
                 lat=[points[c][0] for c in dots], lon=[points[c][1] for c in dots],
                 text=[names.get(c, c) for c in dots], hovertemplate="%{text}<extra>" + label + "</extra>",
-                mode="markers", marker=dict(size=7, color=color, line=dict(width=1, color="white")),
+                mode="markers", marker=dict(size=7, color=color, line=dict(width=1, color=edge)),
                 showlegend=False))
 
-    geo = dict(showframe=False, showcoastlines=False, showcountries=True, countrycolor="#E2E8F0",
-               showland=True, landcolor="#F1F5F9", bgcolor="rgba(0,0,0,0)",
+    geo = dict(showframe=False, showcoastlines=False, showcountries=True, countrycolor=border,
+               showland=True, landcolor=land, bgcolor="rgba(0,0,0,0)",
                projection_type="natural earth")
     zoom = [points[c] for c in planned if c in points]
     height = 300

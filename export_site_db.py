@@ -83,10 +83,33 @@ def build(path=SITE_DB):
     ])
     out.commit()
     out.execute("DETACH DATABASE src")
+    out.executemany("INSERT INTO meta VALUES (?, ?)", example_plans(out))
+    out.commit()
     out.execute("VACUUM")
     out.close()
     print(f"Built {path}: {n} fares, {path.stat().st_size / 1e6:.1f} MB")
     return path
+
+
+EXAMPLE_BUDGET = 1500
+
+
+def example_plans(conn):
+    """The website's headline example ("€1,500 -> 16 new countries"), per ready home: the
+    typical user's plan, worked out here at full speed so visitors never wait for it.
+    Returns meta rows ("example_CPH", "1500|16|6"): budget | new countries | trips."""
+    from datetime import date, timedelta
+    from homes import site_homes
+    from maximizer import MONTHS, last_day_of, plan_trips
+    rows = []
+    for home in site_homes(conn):
+        r = plan_trips(conn, set(home.countries), EXAMPLE_BUDGET, date.today() + timedelta(days=1),
+                       last_day_of(MONTHS[-1]), time_limit=20, origins=home.airports)
+        n = sum(len(t["countries"]) for t in r["plan"])
+        if n:
+            rows.append((f"example_{home.key}", f"{EXAMPLE_BUDGET}|{n}|{len(r['plan'])}"))
+            print(f"Example for the website: {home.name}, €{EXAMPLE_BUDGET} -> {n} new countries")
+    return rows
 
 
 def repo_slug():
