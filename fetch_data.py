@@ -41,10 +41,12 @@ try:  # load .env if python-dotenv is installed
 except ImportError:
     pass
 
+from homes import DEFAULT_HOME, HOMES, get_home  # noqa: E402
+
 # ---------- Settings you will want to change ----------
 TOKEN = os.environ.get("TRAVELPAYOUTS_TOKEN")
 DB_PATH = "data.db"
-ORIGINS = ("CPH", "MMX")  # Copenhagen, Malmö (airport codes)
+ORIGINS = HOMES[DEFAULT_HOME].airports  # default home: Copenhagen, Malmö (see homes.py)
 MONTHS_AHEAD = 6      # fetch the current month + the next 5; rolls forward by itself
 CURRENCY = "eur"
 # The cache is split by "market" (which country's users did the searches).
@@ -492,7 +494,12 @@ def main():
     parser = argparse.ArgumentParser(description="Fetch reference data and cached fares into data.db.")
     parser.add_argument("--dry-run", action="store_true", help="print planned API calls, make none")
     parser.add_argument("--refresh", action="store_true", help="don't skip recently made calls")
+    parser.add_argument("--home", default=DEFAULT_HOME, help=f"home airports, one of {', '.join(HOMES)}")
     args = parser.parse_args()
+    try:
+        home_airports = get_home(args.home).airports
+    except ValueError as e:
+        parser.error(str(e))
 
     conn = sqlite3.connect(DB_PATH)
     create_tables(conn)
@@ -506,7 +513,7 @@ def main():
     # are added, and a fare for the same flight replaces the old price.
     calls = []
     for market in MARKETS:
-        for home in ORIGINS:
+        for home in home_airports:
             for month in upcoming_months():
                 calls.append(("dates", home, None, month, market))
                 calls.append(("dates", None, home, month, market))

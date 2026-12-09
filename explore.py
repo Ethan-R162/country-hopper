@@ -4,17 +4,18 @@
 Run after fetch_data.py:
     python explore.py
     python explore.py --ignore-visited   # what a typical user (only DK/SE visited) would see
+    python explore.py --home BER         # from another home (homes.py), once its data is fetched
 """
 
 import argparse
 import sqlite3
 
 from fetch_data import DB_PATH, ORIGINS, create_tables, price_label
+from homes import DEFAULT_HOME, HOMES, get_home, not_ready_note
 from visited import is_new, visited_set
 
-ph = ",".join("?" * len(ORIGINS))  # "?,?" placeholders for the origin list
-
-QUERY = f"""
+# {ph} becomes "?,?" placeholders, one per home airport
+QUERY = """
 SELECT
     p.country_code            AS country,
     c.name                    AS country_name,
@@ -42,14 +43,19 @@ ORDER BY cheapest
 # row that had the minimum price. PostgreSQL doesn't allow this.
 
 
-def cheapest_new_countries(conn, visited):
+def query_for(origins):
+    """QUERY with one placeholder per home airport, and its parameters."""
+    return QUERY.format(ph=",".join("?" * len(origins))), tuple(origins) * 2
+
+
+def cheapest_new_countries(conn, visited, origins=ORIGINS):
     """The cheapest one-way flight from home to each new country, cheapest first.
 
     Only READS the database (the website uses it too). Returns a list of dicts:
     country, country_name, price, origin, destination, place_name, departure_at,
     transfers, link, label.
     """
-    rows = conn.execute(QUERY, ORIGINS + ORIGINS).fetchall()
+    rows = conn.execute(*query_for(origins)).fetchall()
     keys = ["country", "country_name", "price", "origin", "destination", "place_name",
             "departure_at", "transfers", "source", "observed_at", "link"]
     result = []
@@ -63,15 +69,27 @@ def cheapest_new_countries(conn, visited):
 
 def main():
     parser = argparse.ArgumentParser(description="Cheapest new countries from home.")
-    parser.add_argument("--ignore-visited", action="store_true", help="treat only DK and SE as visited")
+    parser.add_argument("--ignore-visited", action="store_true",
+                        help="treat only the home countries as visited")
+    parser.add_argument("--home", default=DEFAULT_HOME, help=f"home airports, one of {', '.join(HOMES)}")
     args = parser.parse_args()
-    visited = visited_set(args.ignore_visited)
+    try:
+        home = get_home(args.home)
+    except ValueError as e:
+        parser.error(str(e))
+    visited = visited_set(args.ignore_visited, home.countries)
+    if not_ready_note(home):
+        print(not_ready_note(home))
 
     conn = sqlite3.connect(DB_PATH)
     create_tables(conn)  # makes sure the current_fares view exists
-    total = conn.execute(f"SELECT COUNT(*) FROM ({QUERY})", ORIGINS + ORIGINS).fetchone()[0]
-    new = cheapest_new_countries(conn, visited)
+    sql, params = query_for(home.airports)
+    total = conn.execute(f"SELECT COUNT(*) FROM ({sql})", params).fetchone()[0]
+    new = cheapest_new_countries(conn, visited, home.airports)
     conn.close()
+    if not total:
+        print(f"No fares from {home.name} in {DB_PATH}. Run: python fetch_data.py --home {home.key}")
+        return
 
     print(f"{len(new)} new countries reachable ({total} countries in the data)" + chr(10))
     print(f"{'Country':<24}{'From':<6}{'To':<22}{'Price':>6}  {'Date':<12}{'Stops':<7}Price type")

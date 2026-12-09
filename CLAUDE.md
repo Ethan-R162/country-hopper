@@ -35,6 +35,7 @@ Personal notes live in a git-ignored local file (not in the public repo): @CLAUD
 - The repo is public: no personal details in tracked files (those go in CLAUDE.local.md / my_visited.py, both git-ignored).
 - A "country" = one ISO 3166-1 alpha-2 code (plus XK for Kosovo). Territories with their own code (FO, GL, GI, HK, PR, ...) count as separate from their sovereign state.
 - Never suggest countries in `AVOID` (visited.py; RU and BY by default). All scripts use `is_new()` from visited.py.
+- Never fetch data for a new home without a dry-run and my OK. The chosen home's countries always count as visited.
 - Train/bus legs from ground_links.csv are labelled "estimated train/bus price" and have no booking link. Every multi-country trip shows the separate-tickets risk warning.
 - In a plan, each new country counts once, however many trips could reach it.
 - Keep plans under 10 seconds on a slow CPU (site deadline 8 s, SOLVER_WORKERS=1 on Render); check with slow_cpu_check.py. Keep `python -m pytest` under 30 seconds.
@@ -42,6 +43,7 @@ Personal notes live in a git-ignored local file (not in the public repo): @CLAUD
 ## Files
 - `fetch_data.py` — pulls reference data and cached fares into `data.db`
 - `visited.py` — default visited (DK/SE), AVOID, is_new(); my real list is in git-ignored `my_visited.py`
+- `homes.py` — home airports (CPH default and the only ready one; STO/BER/AMS in code, no data). --home KEY on the scripts; the site offers ready homes with fares
 - `app.py` — Streamlit website (Render), tabs Plan trips / Cheapest / Stopovers; reads only site.db via `site_data.py`; About section text in `site_about.py` (affiliate disclosure, privacy; contact from env SITE_CONTACT)
 - `export_site_db.py` — builds site.db from data.db, uploads it to GitHub Release `data-latest`
 - `explore.py` — cheapest new countries from home airports

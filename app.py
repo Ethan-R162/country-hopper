@@ -28,7 +28,8 @@ from fetch_data import MONTHS, USER_TZ, booking_link, price_label, upcoming_mont
 from explore import cheapest_new_countries
 from maximizer import last_day_of, plan_trips
 from stopover_finder import POPULAR_DESTINATIONS, find_options
-from visited import AVOID, TYPICAL_VISITED
+from homes import DEFAULT_HOME, get_home, site_homes
+from visited import AVOID
 
 st.set_page_config(page_title="Country Hopper", page_icon="✈️", layout="centered")
 # Less empty space above the title (noticeable on phones).
@@ -71,13 +72,13 @@ def reference(version):
 @st.cache_data(ttl=3600, show_spinner=False)
 def cached_plan(visited, budget, start, end, min_nights, max_nights, blocked,
                 depart_days, return_days, blocked_weekdays, countries_per_trip,
-                min_country_nights, version):
+                min_country_nights, origins, version):
     conn = db()
     result = plan_trips(conn, set(visited), budget, start, end, min_nights, max_nights,
                         blocked=list(blocked), time_limit=8, depart_days=depart_days,
                         return_days=return_days, blocked_weekdays=blocked_weekdays,
                         countries_per_trip=countries_per_trip,
-                        min_country_nights=min_country_nights)
+                        min_country_nights=min_country_nights, origins=origins)
     conn.close()
     return result
 
@@ -97,29 +98,41 @@ def map_points(version):
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
-def cached_cheapest(visited, version):
+def cached_cheapest(visited, origins, version):
     conn = db()
-    rows = cheapest_new_countries(conn, set(visited))
+    rows = cheapest_new_countries(conn, set(visited), origins)
     conn.close()
     return rows
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
-def cached_options(destination, visited, version):
+def cached_options(destination, visited, origins, version):
     conn = db()
-    baseline, options = find_options(conn, destination, set(visited), upcoming_months())
+    baseline, options = find_options(conn, destination, set(visited), upcoming_months(),
+                                     origins=origins)
     conn.close()
     return (tuple(baseline) if baseline else None), [dict(r) for r in options]
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
-def stopover_destinations(version):
-    """The popular destinations that actually have data."""
+def stopover_destinations(origins, version):
+    """The popular destinations that actually have data (flights into them from a hub)."""
     conn = db()
+    ph = ",".join("?" * len(origins))
     have = {r[0] for r in conn.execute(
-        "SELECT DISTINCT destination FROM current_fares WHERE origin_airport NOT IN ('CPH', 'MMX')")}
+        f"SELECT DISTINCT destination FROM current_fares WHERE origin_airport NOT IN ({ph})",
+        origins)}
     conn.close()
     return [d for d in POPULAR_DESTINATIONS if d in have]
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def offered_homes(version):
+    """Keys of the home airports the site offers: ready in homes.py and with fares in site.db."""
+    conn = db()
+    keys = [h.key for h in site_homes(conn)]
+    conn.close()
+    return keys or [DEFAULT_HOME]
 
 
 # ---------- Small helpers ----------
@@ -276,7 +289,7 @@ def place(code):
 
 
 st.markdown("## ✈️ Country Hopper")
-st.markdown("**Find the cheapest way to visit new countries from Copenhagen and Malmö**, "
+st.markdown("**Find the cheapest way to visit new countries**, "
             "including extra countries you can add on the way.")
 st.caption("Prices are estimates: *cached estimates* can be days old, and even *live prices* "
            f"change quickly. Always check the price before you book. {updated_text(info)}")
@@ -286,14 +299,16 @@ if age is not None and age > 3:
                "Check every price on the booking site.", icon="⏳")
 
 codes = sorted(countries, key=lambda c: countries[c])
+home_keys = offered_homes(version)
 data_end = last_day_of(MONTHS[-1])
 tomorrow = date.today() + timedelta(days=1)
 
 # A shared link (?v=...&b=...): fill in the form from it, once per visit.
 if "url_loaded" not in st.session_state:
     st.session_state["url_loaded"] = True
-    from_url = share.decode(st.query_params.to_dict(), set(countries) - AVOID, tomorrow, data_end)
-    for key in ("visited", "budget", "window", "nights", "per_trip", "min_country",
+    from_url = share.decode(st.query_params.to_dict(), set(countries) - AVOID, tomorrow, data_end,
+                            homes=set(home_keys))
+    for key in ("home", "visited", "budget", "window", "nights", "per_trip", "min_country",
                 "depart_days", "return_days", "never_days"):
         if key in from_url:
             st.session_state[key] = from_url[key]
@@ -301,7 +316,13 @@ if "url_loaded" not in st.session_state:
         st.session_state[f"blocked{i}"] = period
     st.session_state["auto_plan"] = from_url["go"]
 
-st.session_state.setdefault("visited", [c for c in sorted(TYPICAL_VISITED) if c in countries])
+if st.session_state.get("home") not in home_keys:
+    st.session_state["home"] = home_keys[0]
+home_key = st.selectbox("Flying from", home_keys, key="home",
+                        format_func=lambda k: f"{get_home(k).name} ({', '.join(get_home(k).airports)})",
+                        help="More home airports can be added later.")
+home = get_home(home_key)
+st.session_state.setdefault("visited", [c for c in sorted(home.countries) if c in countries])
 visited = st.multiselect(
     "Countries you've already visited",
     options=[c for c in codes if c not in AVOID],
@@ -309,7 +330,7 @@ visited = st.multiselect(
     placeholder="Type to search…",
     key="visited",
 )
-visited_key = tuple(sorted(set(visited) | TYPICAL_VISITED))  # home countries always count
+visited_key = tuple(sorted(set(visited) | home.countries))  # home countries always count
 
 plan_tab, cheapest_tab, stopover_tab = st.tabs(["🗺️ Plan trips", "💸 Cheapest", "🔀 Stopovers"])
 
@@ -365,10 +386,10 @@ with plan_tab:
             st.session_state["plan_args"] = (
                 visited_key, float(budget), window[0], window[1], nights[0], nights[1],
                 tuple(blocked), day_numbers("depart_days"), day_numbers("return_days"),
-                day_numbers("never_days"), per_trip or 3, int(min_country_nights))
+                day_numbers("never_days"), per_trip or 3, int(min_country_nights), home.airports)
             # Put the inputs in the address bar, so the plan can be bookmarked or shared.
             params = share.encode({
-                "visited": visited, "budget": budget, "window": window, "nights": nights,
+                "home": home.key, "visited": visited, "budget": budget, "window": window, "nights": nights,
                 "per_trip": per_trip or 3, "min_country": int(min_country_nights),
                 "depart_days": st.session_state["depart_days"],
                 "return_days": st.session_state["return_days"],
@@ -412,10 +433,10 @@ with plan_tab:
 # ---------- Tab 2: cheapest new countries ----------
 
 with cheapest_tab:
-    st.markdown("The **cheapest one-way flight** from Copenhagen or Malmö to each country "
+    st.markdown(f"The **cheapest one-way flight** from {home.name} to each country "
                 "you haven't visited yet, cheapest first.")
     with st.spinner("Finding the cheapest flights…"):
-        cheapest = cached_cheapest(visited_key, version)
+        cheapest = cached_cheapest(visited_key, home.airports, version)
     if not cheapest:
         st.info("No flights to new countries in the data right now. Try removing a country "
                 "from your visited list.")
@@ -444,7 +465,7 @@ with cheapest_tab:
 with stopover_tab:
     st.markdown("Already going somewhere? Stop for a night or more in a **new country on the way**, "
                 "often for little or no extra cost.")
-    dests = stopover_destinations(version)
+    dests = stopover_destinations(home.airports, version)
     if not dests:
         st.info("No stopover data right now.")
     else:
@@ -452,7 +473,7 @@ with stopover_tab:
                             format_func=lambda d: f"{place(d)} ({d})")
         st.warning(SEPARATE_TICKETS, icon="⚠️")
         with st.spinner("Looking for stopovers…"):
-            baseline, options = cached_options(dest, visited_key, version)
+            baseline, options = cached_options(dest, visited_key, home.airports, version)
         if baseline:
             st.markdown(f"Flying from home to {place(dest)}: from **{euros(baseline[0])}** "
                         f"({price_label(baseline[1], baseline[2])}).")

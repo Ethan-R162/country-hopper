@@ -37,3 +37,13 @@ def test_bad_values_are_cleaned():
 def test_broken_link_keeps_what_was_valid():
     s = decode({"b": "800", "d": "not-a-date"}, COUNTRIES, FIRST, LAST)
     assert s["budget"] == 800 and "window" not in s
+
+
+def test_home_param():
+    state = {"home": "CPH", "visited": ["DK"], "budget": 900, "window": (FIRST, LAST),
+             "nights": (2, 4), "per_trip": 1, "min_country": 1}
+    params = encode(state)
+    assert params["h"] == "CPH"
+    assert decode(params, COUNTRIES, FIRST, LAST, homes={"CPH"})["home"] == "CPH"
+    assert "home" not in decode({"h": "xyz"}, COUNTRIES, FIRST, LAST, homes={"CPH"})
+    assert "home" not in decode({"h": "BER"}, COUNTRIES, FIRST, LAST, homes={"CPH"})  # not offered

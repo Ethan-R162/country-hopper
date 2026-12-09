@@ -5,7 +5,7 @@ bookmarked or sent to a friend. No accounts, nothing stored on the server.
     ?v=FR,DE&b=1500&d=2027-01-10_2027-05-31&n=2-8&c=3&mc=1&dep=thu,fri&ret=sun,mon
      &never=wed&busy=2027-03-15_2027-03-22&go=1
 
-v visited countries, b budget (€), d travel window, n nights per trip (min-max),
+h home (a key from homes.py, e.g. CPH), v visited countries, b budget (€), d travel window, n nights per trip (min-max),
 c countries per trip, mc nights in each country (at least), dep/ret/never weekdays,
 busy up to 3 date ranges, go=1 shows the plan straight away.
 
@@ -38,6 +38,8 @@ def encode(state):
         "c": str(state["per_trip"]),
         "mc": str(state["min_country"]),
     }
+    if state.get("home"):
+        params = {"h": state["home"], **params}
     for key, param in (("depart_days", "dep"), ("return_days", "ret"), ("never_days", "never")):
         if state.get(key):
             params[param] = ",".join(d.lower() for d in state[key])
@@ -48,11 +50,12 @@ def encode(state):
     return params
 
 
-def decode(params, countries, first_day, last_day):
+def decode(params, countries, first_day, last_day, homes=()):
     """Query parameters -> form state, keeping only what's valid.
 
     countries: the country codes the visited list may contain.
     first_day, last_day: the dates the data covers.
+    homes: the home keys the site offers (others are dropped).
     Returns a dict with only the keys present (and valid) in the URL.
     """
     state = {}
@@ -62,6 +65,8 @@ def decode(params, countries, first_day, last_day):
         return value[0] if isinstance(value, list) else value
 
     try:
+        if get("h") and get("h").upper() in homes:
+            state["home"] = get("h").upper()
         if get("v") is not None:
             state["visited"] = [c for c in get("v").upper().split(",") if c in countries]
         if get("b"):

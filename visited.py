@@ -31,9 +31,15 @@ AVOID = {
 TYPICAL_VISITED = {"DK", "SE"}
 
 
-def visited_set(ignore_visited=False):
-    """The visited list a script should use."""
-    return TYPICAL_VISITED if ignore_visited else VISITED
+def visited_set(ignore_visited=False, home_countries=None):
+    """The visited list a script should use.
+
+    home_countries: the countries of the chosen home (homes.py); they always count as
+    visited. With ignore_visited, they're the whole list (a typical user from that home).
+    None means the default home (DK, SE).
+    """
+    home = set(TYPICAL_VISITED if home_countries is None else home_countries)
+    return home if ignore_visited else set(VISITED) | home
 
 
 def is_new(country, visited):

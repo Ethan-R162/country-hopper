@@ -52,6 +52,7 @@ from ortools.sat.python import cp_model
 
 from fetch_data import (CALENDAR_MARKET, DB_PATH, MONTHS, ORIGINS, booking_link, create_tables,
                         months_between, price_label, run_calls, watch_route)
+from homes import DEFAULT_HOME, HOMES, get_home, not_ready_note
 from visited import is_new, visited_set
 
 DEFAULT_DAILY_EUR = 60       # used when a country isn't in costs.csv
@@ -79,20 +80,20 @@ def touches_weekday(first_day, last_day, weekdays):
     return False
 
 
-def pick_cities(conn, max_countries, cities_per_country, visited):
+def pick_cities(conn, max_countries, cities_per_country, visited, origins=ORIGINS):
     """The cheapest few cities in each new country we can reach from home.
 
     Returns a list of (city code, home airport it's cheapest from), for at most
     `max_countries` countries (cheapest countries first).
     """
-    o = ",".join("?" * len(ORIGINS))
+    o = ",".join("?" * len(origins))
     rows = conn.execute(
         f"""SELECT f.destination, p.country_code, f.origin_airport, MIN(f.price) AS price
             FROM current_fares f JOIN places p ON p.code = f.destination
             WHERE f.origin_airport IN ({o}) AND f.departure_at >= date('now')
             GROUP BY f.destination, f.origin_airport
             ORDER BY price""",
-        ORIGINS,
+        tuple(origins),
     ).fetchall()
 
     cities = defaultdict(list)  # country -> [(city, home)], cheapest first
@@ -112,7 +113,9 @@ def pick_cities(conn, max_countries, cities_per_country, visited):
 
 def fetch_round_trip_calendars(conn, args):
     """Calendars for home -> city and city -> home, for the cities worth considering."""
-    cities = pick_cities(conn, args.max_countries, args.cities_per_country, visited_set(args.ignore_visited))
+    home = get_home(args.home)
+    cities = pick_cities(conn, args.max_countries, args.cities_per_country,
+                         visited_set(args.ignore_visited, home.countries), home.airports)
     months = months_between(args.start, args.end)
     print(f"Calendars for {len(cities)} cities: {', '.join(c for c, _ in cities) or 'none'}")
     calls = []
@@ -156,15 +159,15 @@ def leg_dates(departure_at, duration):
     return t.date(), (t + timedelta(minutes=duration or 0)).date()
 
 
-def home_codes(conn):
+def home_codes(conn, origins=ORIGINS):
     """Home airports plus their city codes (MMX -> MMA), as fares may use either."""
-    o = ",".join("?" * len(ORIGINS))
+    o = ",".join("?" * len(origins))
     cities = {r[0] for r in conn.execute(
-        f"SELECT city_code FROM places WHERE code IN ({o}) AND city_code IS NOT NULL", ORIGINS)}
-    return set(ORIGINS) | cities
+        f"SELECT city_code FROM places WHERE code IN ({o}) AND city_code IS NOT NULL", tuple(origins))}
+    return set(origins) | cities
 
 
-def load_legs(conn, max_minutes):
+def load_legs(conn, max_minutes, origins=ORIGINS):
     """All flights we can use, as three lists of dicts: out (home -> X), back (X -> home)
     and between (X -> Y, neither at home).
 
@@ -173,7 +176,7 @@ def load_legs(conn, max_minutes):
     max_minutes door to door (connections included). A leg with unknown duration
     is kept only if it's a direct flight (the same rule as the stopover finder).
     """
-    home = home_codes(conn)
+    home = home_codes(conn, origins)
     rows = conn.execute(
         """SELECT f.origin, f.origin_airport, f.destination, f.destination_airport,
                   f.departure_at, f.duration, f.price, f.link, f.source, f.observed_at
@@ -458,7 +461,7 @@ def last_day_of(month):
 def plan_trips(conn, visited, budget, start, end, min_nights=2, max_nights=8, gap_days=3,
                blocked=(), max_flight_hours=12, max_trips=0, time_limit=30,
                depart_days=(), return_days=(), blocked_weekdays=(),
-               countries_per_trip=3, min_country_nights=1):
+               countries_per_trip=3, min_country_nights=1, origins=ORIGINS):
     """The maximizer's core: read fares, build trips, choose the best set.
 
     Only READS the database (no API calls), so the website can use it too.
@@ -477,7 +480,7 @@ def plan_trips(conn, visited, budget, start, end, min_nights=2, max_nights=8, ga
                                return_days=set(return_days), blocked_weekdays=set(blocked_weekdays),
                                countries_per_trip=countries_per_trip,
                                min_country_nights=min_country_nights)
-    out, back, between = load_legs(conn, max_flight_hours * 60)
+    out, back, between = load_legs(conn, max_flight_hours * 60, origins)
     ground = load_ground_links()
     country_of = dict(conn.execute("SELECT code, country_code FROM places"))
     daily_costs = load_daily_costs()
@@ -568,7 +571,9 @@ def main():
     p.add_argument("--time-limit", type=float, default=30, help="solver seconds")
     p.add_argument("--max-flight-hours", type=float, default=12,
                    help="drop flights longer than this, connections included")
-    p.add_argument("--ignore-visited", action="store_true", help="treat only DK and SE as visited")
+    p.add_argument("--ignore-visited", action="store_true",
+                   help="treat only the home countries as visited")
+    p.add_argument("--home", default=DEFAULT_HOME, help=f"home airports, one of {', '.join(HOMES)}")
     p.add_argument("--max-countries", type=int, default=15, help="countries to fetch calendars for")
     p.add_argument("--cities-per-country", type=int, default=2)
     p.add_argument("--no-fetch", action="store_true", help="use data already in data.db")
@@ -576,6 +581,12 @@ def main():
     p.add_argument("--refresh", action="store_true", help="don't skip recently fetched routes")
     p.add_argument("--ics", metavar="FILE", help="also save the plan as a calendar file (.ics)")
     args = p.parse_args()
+    try:
+        home = get_home(args.home)
+    except ValueError as e:
+        p.error(str(e))
+    if not_ready_note(home):
+        print(not_ready_note(home))
 
     conn = sqlite3.connect(DB_PATH)
     create_tables(conn)
@@ -584,11 +595,11 @@ def main():
         if args.dry_run:
             conn.close()
             return
-    result = plan_trips(conn, visited_set(args.ignore_visited), args.budget, args.start, args.end,
+    result = plan_trips(conn, visited_set(args.ignore_visited, home.countries), args.budget, args.start, args.end,
                         args.min_nights, args.max_nights, args.gap_days, parse_blocked(args.blocked),
                         args.max_flight_hours, args.max_trips, args.time_limit,
                         args.depart_days, args.return_days, args.blocked_weekdays,
-                        args.countries_per_trip, args.min_country_nights)
+                        args.countries_per_trip, args.min_country_nights, home.airports)
     conn.close()
 
     print(f"{result['candidates']} candidate trips ({result['multi']} multi-country) "
@@ -600,7 +611,8 @@ def main():
         print("No trips fit your weekday rules. Allow more departure or return days.")
         return
     if not result["candidates"]:
-        print("No round trips found. Check that fetch_data.py pulled return fares (fares INTO CPH/MMX).")
+        print(f"No round trips found from {home.name}. Check that fetch_data.py --home {home.key} "
+              f"pulled fares out of and back into {'/'.join(home.airports)}.")
         return
     plan, spent = result["plan"], result["spent"]
     if not plan:

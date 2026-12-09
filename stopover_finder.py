@@ -31,6 +31,7 @@ import sqlite3
 import ignav
 from fetch_data import (CALENDAR_MARKET, DB_PATH, MARKETS, ORIGINS, booking_link, create_tables,
                         price_label, run_calls, upcoming_months, watch_route)
+from homes import DEFAULT_HOME, HOMES, get_home, not_ready_note
 from visited import is_new, visited_set
 
 # A leg passes the flight-time limit if its duration is within it, or if its duration
@@ -39,20 +40,20 @@ from visited import is_new, visited_set
 DURATION_OK = "(f.duration <= ? OR (f.duration IS NULL AND f.transfers = 0))"
 
 
-def pick_hubs(conn, destination, dest_country, max_hubs, visited):
+def pick_hubs(conn, destination, dest_country, max_hubs, visited, origins=ORIGINS):
     """Hubs in new countries that we can reach from home, best candidates first.
 
     Returns a list of (hub city code, [home airports that fly there]).
     Hubs already known to fly to the destination come first, then the
     cheapest to reach from home.
     """
-    o = ",".join("?" * len(ORIGINS))
+    o = ",".join("?" * len(origins))
     rows = conn.execute(
         f"""SELECT f.destination, p.country_code, f.origin_airport, MIN(f.price)
             FROM current_fares f JOIN places p ON p.code = f.destination
             WHERE f.origin_airport IN ({o}) AND f.departure_at >= date('now')
             GROUP BY f.destination, f.origin_airport""",
-        ORIGINS,
+        tuple(origins),
     ).fetchall()
     flies_to_dest = {r[0] for r in conn.execute(
         "SELECT DISTINCT origin FROM current_fares WHERE destination = ? OR destination_airport = ?",
@@ -70,17 +71,18 @@ def pick_hubs(conn, destination, dest_country, max_hubs, visited):
     return [(hub, homes[hub]) for hub in order[:max_hubs]]
 
 
-def fetch_for_destination(conn, destination, dest_country, months, max_hubs, visited, dry_run, refresh):
+def fetch_for_destination(conn, destination, dest_country, months, max_hubs, visited, dry_run, refresh,
+                          origins=ORIGINS):
     """Aviasales. Step 1: fares into C. Step 2: calendars for the legs that matter."""
     print(f"Step 1: fares from everywhere into {destination}")
     run_calls(conn, [("dates", None, destination, m, mk) for mk in MARKETS for m in months],
               dry_run=dry_run, refresh=refresh)
 
-    hubs = pick_hubs(conn, destination, dest_country, max_hubs, visited)
+    hubs = pick_hubs(conn, destination, dest_country, max_hubs, visited, origins)
     print(f"\nStep 2: calendars for {len(hubs)} hubs in new countries: {', '.join(h for h, _ in hubs) or 'none'}")
     calls = []
     for month in months:
-        for home in ORIGINS:  # the baseline: home -> C
+        for home in origins:  # the baseline: home -> C
             calls.append(("calendar", home, destination, month, CALENDAR_MARKET))
         for hub, hub_homes in hubs:
             for home in hub_homes:
@@ -89,31 +91,32 @@ def fetch_for_destination(conn, destination, dest_country, months, max_hubs, vis
     run_calls(conn, calls, dry_run=dry_run, refresh=refresh)
 
 
-def fetch_ignav(conn, destination, dest_country, months, max_hubs, visited, dry_run, refresh):
+def fetch_ignav(conn, destination, dest_country, months, max_hubs, visited, dry_run, refresh,
+                origins=ORIGINS):
     """ignav live calendars (direct only) for home -> C and hub -> C.
 
     Only hubs with a known DIRECT flight to C, since ignav calendars are direct-only.
     """
-    hubs = [h for h, _ in pick_hubs(conn, destination, dest_country, max_hubs, visited)]
+    hubs = [h for h, _ in pick_hubs(conn, destination, dest_country, max_hubs, visited, origins)]
     direct = dict(conn.execute(
         """SELECT origin, MIN(origin_airport) FROM current_fares
            WHERE (destination = ? OR destination_airport = ?) AND transfers = 0
            GROUP BY origin""", (destination, destination)).fetchall())
     hubs = [h for h in hubs if h in direct]
     print(f"\nignav: home -> {destination} and {len(hubs)} hubs with a direct flight: {', '.join(hubs) or 'none'}")
-    routes = [(home, destination, m) for m in months for home in ORIGINS]
+    routes = [(home, destination, m) for m in months for home in origins]
     routes += [(hub, destination, m) for m in months for hub in hubs]
     fallback = {hub: direct[hub] for hub in hubs if direct[hub] and direct[hub] != hub}
     ignav.plan_and_run(conn, routes, dry_run=dry_run, refresh=refresh, fallback=fallback)
 
 
-def cheapest_direct(conn, destination, months, max_minutes):
+def cheapest_direct(conn, destination, months, max_minutes, origins=ORIGINS):
     """Cheapest home -> destination fare in the window: the baseline to beat.
 
     Uses the same flight-time limit as the stopover legs, so it's a fair comparison.
     Returns (price, source, observed_at), or None.
     """
-    o = ",".join("?" * len(ORIGINS))
+    o = ",".join("?" * len(origins))
     m = ",".join("?" * len(months))
     return conn.execute(
         f"""SELECT f.price, f.source, f.observed_at FROM current_fares f
@@ -123,11 +126,11 @@ def cheapest_direct(conn, destination, months, max_minutes):
               AND f.departure_at >= date('now')
               AND {DURATION_OK}
             ORDER BY f.price LIMIT 1""",
-        (*ORIGINS, *ORIGINS, destination, destination, *months, max_minutes),
+        (*origins, *origins, destination, destination, *months, max_minutes),
     ).fetchone()
 
 
-def find_stopovers(conn, destination, months, min_hours, max_hours, max_minutes):
+def find_stopovers(conn, destination, months, min_hours, max_hours, max_minutes, origins=ORIGINS):
     """Every home -> B -> destination pair where the stay in B fits the window.
 
     Legs taking longer than max_minutes door to door (connections included) are
@@ -141,7 +144,7 @@ def find_stopovers(conn, destination, months, min_hours, max_hours, max_minutes)
     """
     min_nights = max(1, round(min_hours / 24))
     max_nights = max(min_nights, int(max_hours // 24))
-    o = ",".join("?" * len(ORIGINS))
+    o = ",".join("?" * len(origins))
     m = ",".join("?" * len(months))
     query = f"""
         WITH legs AS (
@@ -191,7 +194,7 @@ def find_stopovers(conn, destination, months, min_hours, max_hours, max_minutes)
                    ELSE stop_nights BETWEEN ? AND ? END
         ORDER BY total
     """
-    params = (max_minutes, *ORIGINS, *ORIGINS, destination, destination, destination, *months,
+    params = (max_minutes, *origins, *origins, destination, destination, destination, *months,
               min_hours, max_hours, min_nights, max_nights)
     conn.row_factory = sqlite3.Row
     return conn.execute(query, params).fetchall()
@@ -203,7 +206,7 @@ POPULAR_DESTINATIONS = ["ATH", "BCN", "LIS", "ROM", "IST", "PAR", "LON", "MAD", 
 
 
 def find_options(conn, destination, visited, months, min_hours=20, max_hours=96, max_extra=40,
-                 max_flight_hours=12):
+                 max_flight_hours=12, origins=ORIGINS):
     """The stopover finder's core: the baseline price and the best option per new country.
 
     Only READS the database (no API calls), so the website can use it too.
@@ -213,8 +216,8 @@ def find_options(conn, destination, visited, months, min_hours=20, max_hours=96,
     destination = destination.upper()
     dest_country = country_of(conn, destination)
     max_minutes = max_flight_hours * 60
-    baseline = cheapest_direct(conn, destination, months, max_minutes)
-    pairs = find_stopovers(conn, destination, months, min_hours, max_hours, max_minutes)
+    baseline = cheapest_direct(conn, destination, months, max_minutes, origins)
+    pairs = find_stopovers(conn, destination, months, min_hours, max_hours, max_minutes, origins)
 
     # Keep only new countries (not visited, not avoided, not the destination's own country),
     # and only the cheapest option per country. Rows arrive sorted by total.
@@ -247,7 +250,9 @@ def main():
     parser.add_argument("--max-hubs", type=int, default=10, help="hubs to fetch calendars for")
     parser.add_argument("--max-flight-hours", type=float, default=12,
                         help="drop legs longer than this, connections included")
-    parser.add_argument("--ignore-visited", action="store_true", help="treat only DK and SE as visited")
+    parser.add_argument("--ignore-visited", action="store_true",
+                        help="treat only the home countries as visited")
+    parser.add_argument("--home", default=DEFAULT_HOME, help=f"home airports, one of {', '.join(HOMES)}")
     parser.add_argument("--no-fetch", action="store_true", help="don't fetch Aviasales data")
     parser.add_argument("--ignav", action="store_true", help="also fetch ignav live calendars (uses quota)")
     parser.add_argument("--ignav-months", type=int, default=2, help="months ahead for --ignav")
@@ -255,7 +260,14 @@ def main():
     parser.add_argument("--refresh", action="store_true", help="don't skip recently fetched routes")
     args = parser.parse_args()
     dest = args.destination.upper()
-    visited = visited_set(args.ignore_visited)
+    try:
+        start = get_home(args.home)
+    except ValueError as e:
+        parser.error(str(e))
+    origins = start.airports
+    if not_ready_note(start):
+        print(not_ready_note(start))
+    visited = visited_set(args.ignore_visited, start.countries)
     max_minutes = args.max_flight_hours * 60
 
     conn = sqlite3.connect(DB_PATH)
@@ -263,16 +275,16 @@ def main():
     dest_country = country_of(conn, dest)
     if not args.no_fetch:
         fetch_for_destination(conn, dest, dest_country, args.months, args.max_hubs, visited,
-                              args.dry_run, args.refresh)
+                              args.dry_run, args.refresh, origins)
     if args.ignav:
         fetch_ignav(conn, dest, dest_country, args.months[: args.ignav_months], args.max_hubs, visited,
-                    args.dry_run, args.refresh)
+                    args.dry_run, args.refresh, origins)
     if args.dry_run:
         conn.close()
         return
 
     direct, results = find_options(conn, dest, visited, args.months, args.min_hours, args.max_hours,
-                                   args.max_extra, args.max_flight_hours)
+                                   args.max_extra, args.max_flight_hours, origins)
 
     print()
     if direct is None:
@@ -298,7 +310,7 @@ def main():
         print()
         watch_route(conn, r["home"], r["hub"], "stopover")
         watch_route(conn, r["hub"], dest, "stopover")
-    for home in ORIGINS:
+    for home in origins:
         watch_route(conn, home, dest, "stopover")
     conn.commit()
     conn.close()
