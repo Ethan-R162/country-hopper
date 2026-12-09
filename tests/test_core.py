@@ -263,3 +263,26 @@ def test_greedy_plan_respects_budget_overlap_and_countries():
     # XE is taken first (cheapest), so XB (overlapping) is skipped; then XA+XC.
     assert [c["countries"] for c in plan] == [["XE"], ["XA", "XC"]]
     assert sum(c["total"] for c in plan) <= 200
+
+
+def test_build_deadline_keeps_round_trips_only():
+    """On a slow server the builder stops adding countries when time is up."""
+    out = [leg("CPH", "AAA", day(0), 30)]
+    between = [leg("AAA", "BBB", day(1), 10)]
+    back = [leg("AAA", "CPH", day(3), 30), leg("BBB", "CPH", day(3), 30)]
+    full = m.build_candidates(out, back, between, {}, settings(countries_per_trip=2), {}, [],
+                              VISITED, COUNTRY_OF)
+    cut = m.build_candidates(out, back, between, {}, settings(countries_per_trip=2), {}, [],
+                             VISITED, COUNTRY_OF, deadline=0)  # already past
+    assert {tuple(t["countries"]) for t in full} == {("XA",), ("XA", "XB")}
+    assert {tuple(t["countries"]) for t in cut} == {("XA",)}
+
+
+def test_plan_with_preloaded_legs_matches():
+    conn = fixture_db([("CPH", "AAA", day(0), 30), ("AAA", "CPH", day(3), 30)])
+    legs = m.load_legs(conn, 12 * 60)
+    a = m.plan_trips(conn, VISITED, 500, MON - timedelta(days=1), MON + timedelta(days=30),
+                     countries_per_trip=1, time_limit=5)
+    b = m.plan_trips(conn, VISITED, 500, MON - timedelta(days=1), MON + timedelta(days=30),
+                     countries_per_trip=1, time_limit=5, legs=legs)
+    assert [t["countries"] for t in a["plan"]] == [t["countries"] for t in b["plan"]] == [["XA"]]

@@ -27,7 +27,7 @@ from site_ics import plan_to_ics
 from site_map import PLANNED_COLOR, VISITED_COLOR, world_map
 from fetch_data import MONTHS, USER_TZ, booking_link, price_label, upcoming_months
 from explore import cheapest_new_countries
-from maximizer import SITE_PLAN_SECONDS, last_day_of, plan_trips
+from maximizer import SITE_PLAN_SECONDS, last_day_of, load_legs, plan_trips
 from stopover_finder import POPULAR_DESTINATIONS, find_options
 from homes import DEFAULT_HOME, get_home, site_homes
 from visited import AVOID
@@ -71,6 +71,16 @@ def reference(version):
     return countries, places, info
 
 
+@st.cache_resource(ttl=3600, show_spinner=False)
+def cached_legs(origins, version):
+    """Flights from site.db, read once per home and data version and shared by all visitors
+    (reading them takes over a second on a small server). Never changed after loading."""
+    conn = db()
+    legs = load_legs(conn, 12 * 60, origins)
+    conn.close()
+    return legs
+
+
 @st.cache_data(ttl=3600, show_spinner=False)
 def cached_plan(visited, budget, start, end, min_nights, max_nights, blocked,
                 depart_days, return_days, blocked_weekdays, countries_per_trip,
@@ -80,7 +90,8 @@ def cached_plan(visited, budget, start, end, min_nights, max_nights, blocked,
                         blocked=list(blocked), time_limit=SITE_PLAN_SECONDS, depart_days=depart_days,
                         return_days=return_days, blocked_weekdays=blocked_weekdays,
                         countries_per_trip=countries_per_trip,
-                        min_country_nights=min_country_nights, origins=origins)
+                        min_country_nights=min_country_nights, origins=origins,
+                        legs=cached_legs(origins, version))
     conn.close()
     return result
 

@@ -236,7 +236,9 @@ python stopover_finder.py ATH --ignav # also live calendars for hub -> ATH and h
   booking link.
 - **Stopovers**: the stopover finder.
 
-A plan is cut off after 6.5 seconds (`SITE_PLAN_SECONDS`) (the best plan found so far is shown). On Render,
+A plan is cut off after 6.5 seconds (`SITE_PLAN_SECONDS`); on a slow server, building trips
+stops adding 2nd/3rd countries after 60% of that (`BUILD_SHARE`, cheapest trips first), and
+the site keeps the loaded flights in memory between visitors (the best plan found so far is shown). On Render,
 `SOLVER_WORKERS=1` keeps the solver to one thread; `slow_cpu_check.py` checks that plans
 stay under 10 seconds on a slow CPU. The site warns when `site.db` is more than 3 days old.
 

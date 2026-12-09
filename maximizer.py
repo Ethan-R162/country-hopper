@@ -61,6 +61,7 @@ SITE_PLAN_SECONDS = 6.5      # the website's deadline per plan: under 10 s with 
 CANDIDATES_PER_COUNTRY = 40  # single-country trips kept per country
 MULTI_PER_SET = 3            # multi-country trips kept per set of countries
 EXTEND_PER_ROUTE = 15        # partial trips per city sequence that may go on to another country
+BUILD_SHARE = 0.6            # past this share of time_limit, stop adding 2nd/3rd countries
 GROUND_LABEL = "estimated train/bus price"
 # Solver threads. The website sets SOLVER_WORKERS=1 (render.yaml): a small server has one
 # (shared) core, and more threads there only fight each other and overrun the time limit.
@@ -243,7 +244,8 @@ def legs_between(idx, days, city, first, last):
     return lst[bisect.bisect_left(d, first):bisect.bisect_right(d, last)]
 
 
-def build_candidates(out, back, between, ground, args, daily_costs, blocked, visited, country_of):
+def build_candidates(out, back, between, ground, args, daily_costs, blocked, visited, country_of,
+                     deadline=None):
     """All candidate trips, single- and multi-country.
 
     A partial trip ("state") is: legs so far, the cities visited, the day we arrived
@@ -253,6 +255,8 @@ def build_candidates(out, back, between, ground, args, daily_costs, blocked, vis
     Nights in a city = days between arriving there and leaving it (land Fri, leave Sun = 2).
     Weekday rules (empty = any day): args.depart_days for the flight from home,
     args.return_days for the flight home, args.blocked_weekdays for every day of the trip.
+    deadline (time.monotonic() value, optional): after it, stop adding 2nd/3rd countries.
+    Partial trips are handled cheapest first, so a cut only drops the dearest ones.
     """
     start, end = args.start, args.end
     per_country, max_n, min_n = args.min_country_nights, args.max_nights, args.min_nights
@@ -301,6 +305,7 @@ def build_candidates(out, back, between, ground, args, daily_costs, blocked, vis
         # Every partial trip may fly home. Going on to another country is allowed only for
         # the cheapest few per city sequence ((A) or (A, B)), which keeps the search small:
         # only the cheapest few multi-country trips per set of countries are kept anyway.
+        frontier.sort(key=lambda st: st["cost"])
         by_route = defaultdict(list)
         for i, st in enumerate(frontier):
             by_route[st["route"]].append(i)
@@ -308,6 +313,8 @@ def build_candidates(out, back, between, ground, args, daily_costs, blocked, vis
                       for i in sorted(ids, key=lambda i: frontier[i]["cost"])[:EXTEND_PER_ROUTE]}
         next_frontier = []
         for i, s in enumerate(frontier):
+            if depth > 1 and deadline is not None and i % 100 == 0 and time.monotonic() > deadline:
+                break  # out of time (slow server): keep what we have
             city, country, arrived = s["cities"][-1]
             # Close: fly home after per_country.. nights here, total within min_n..max_n.
             first = max(arrived + timedelta(days=per_country), s["start_stay"] + timedelta(days=min_n))
@@ -474,7 +481,7 @@ def last_day_of(month):
 def plan_trips(conn, visited, budget, start, end, min_nights=2, max_nights=8, gap_days=3,
                blocked=(), max_flight_hours=12, max_trips=0, time_limit=30,
                depart_days=(), return_days=(), blocked_weekdays=(),
-               countries_per_trip=3, min_country_nights=1, origins=ORIGINS):
+               countries_per_trip=3, min_country_nights=1, origins=ORIGINS, legs=None):
     """The maximizer's core: read fares, build trips, choose the best set.
 
     Only READS the database (no API calls), so the website can use it too.
@@ -485,6 +492,8 @@ def plan_trips(conn, visited, budget, start, end, min_nights=2, max_nights=8, ga
     Weekdays are numbers, Monday = 0 (as date.weekday()); empty = any day.
     time_limit: seconds for the WHOLE call (reading, building and solving), so the
     website answers in time even on a slow server; the solver gets what's left.
+    legs: (out, back, between) from load_legs(conn, max_flight_hours * 60, origins), if the
+    caller keeps them between requests (the website does); None = read them now.
     """
     started = time.monotonic()
     settings = SimpleNamespace(budget=budget, start=start, end=end, min_nights=min_nights,
@@ -493,14 +502,23 @@ def plan_trips(conn, visited, budget, start, end, min_nights=2, max_nights=8, ga
                                return_days=set(return_days), blocked_weekdays=set(blocked_weekdays),
                                countries_per_trip=countries_per_trip,
                                min_country_nights=min_country_nights)
-    out, back, between = load_legs(conn, max_flight_hours * 60, origins)
+    out, back, between = legs or load_legs(conn, max_flight_hours * 60, origins)
     ground = load_ground_links()
     country_of = dict(conn.execute("SELECT code, country_code FROM places"))
+
+    # Only legs to and from new countries can be part of a trip: dropping the rest first
+    # (e.g. Stockholm's fares for a Copenhagen plan) makes building trips faster.
+    def new_city(code):
+        return is_new(country_of.get(code), visited)
+
+    out = [leg for leg in out if new_city(leg["to"])]
+    back = [leg for leg in back if new_city(leg["from"])]
+    between = [leg for leg in between if new_city(leg["from"]) and new_city(leg["to"])]
     daily_costs = load_daily_costs()
 
     def build(s):
         return build_candidates(out, back, between, ground, s, daily_costs, list(blocked), visited,
-                                country_of)
+                                country_of, deadline=started + BUILD_SHARE * time_limit)
 
     candidates = build(settings)
     countries = {k for c in candidates for k in c["countries"]}
