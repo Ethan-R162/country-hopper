@@ -30,7 +30,9 @@ from visited import AVOID, TYPICAL_VISITED
 
 st.set_page_config(page_title="Country Hopper", page_icon="✈️", layout="centered")
 # Less empty space above the title (noticeable on phones).
-st.markdown("<style>.block-container {padding-top: 2rem;}</style>", unsafe_allow_html=True)
+# Hide the link icon Streamlit puts next to headings (it looks like a button on trip cards).
+st.markdown("<style>.block-container {padding-top: 2rem;} "
+            "[data-testid='stHeaderActionElements'] {display: none;}</style>", unsafe_allow_html=True)
 
 HOME_NAMES = {"CPH": "Copenhagen", "MMX": "Malmö", "MMA": "Malmö"}
 
@@ -70,7 +72,7 @@ def cached_plan(visited, budget, start, end, min_nights, max_nights, blocked,
                 min_country_nights, version):
     conn = db()
     result = plan_trips(conn, set(visited), budget, start, end, min_nights, max_nights,
-                        blocked=list(blocked), time_limit=9, depart_days=depart_days,
+                        blocked=list(blocked), time_limit=8, depart_days=depart_days,
                         return_days=return_days, blocked_weekdays=blocked_weekdays,
                         countries_per_trip=countries_per_trip,
                         min_country_nights=min_country_nights)
@@ -157,6 +159,37 @@ def euros(x):
     return f"€{x:,.0f}"
 
 
+def data_age_days(info):
+    """How many days old site.db is (None if unknown)."""
+    exported = info.get("exported_at")
+    if not exported:
+        return None
+    return (datetime.now(datetime.fromisoformat(exported).tzinfo)
+            - datetime.fromisoformat(exported)).total_seconds() / 86400
+
+
+def why_text(t):
+    """One line on why the planner picked this trip."""
+    name = lambda k: countries.get(k, k)
+    alone = t.get("alone") or {}
+    ks = t["countries"]
+    if len(ks) > 1:
+        missing = [k for k in ks if alone.get(k) is None]
+        if missing:
+            return (f"💡 {' and '.join(name(k) for k in missing)} "
+                    f"{'has' if len(missing) == 1 else 'have'} no round trip from home in our "
+                    "data for your dates: this route is the cheapest way to add "
+                    f"{'it' if len(missing) == 1 else 'them'}.")
+        saving = sum(alone[k] for k in ks) - t["total"]
+        return (f"💡 {len(ks)} countries in one go: about {euros(saving)} less than "
+                f"{len(ks)} separate round trips.")
+    k = ks[0]
+    if alone.get(k) is not None and t["total"] > alone[k] + 0.5:
+        return (f"💡 The cheapest {name(k)} trip ({euros(alone[k])}) clashes with another trip "
+                "in this plan, so this is the best date that fits.")
+    return f"💡 The cheapest round trip to {name(k)} that fits your dates."
+
+
 def updated_text(info):
     exported = info.get("exported_at")
     if not exported:
@@ -210,6 +243,7 @@ def trip_card(t):
         stays = " · ".join(f"{nights_text(s['nights'])} {place(s['city'])}" for s in stops)
         st.caption(" + ".join(parts) + (f"  \n{stays}" if multi else ""))
         st.markdown("  \n".join(leg_line(i, leg, len(legs)) for i, leg in enumerate(legs)))
+        st.caption(why_text(t))
         for leg in legs:
             if leg["kind"] == "ground" and leg.get("note"):
                 st.caption(f"🚆 {place(leg['from'])} → {place(leg['to'])}: {leg['note']}")
@@ -244,6 +278,10 @@ st.markdown("**Find the cheapest way to visit new countries from Copenhagen and 
             "including extra countries you can add on the way.")
 st.caption("Prices are estimates: *cached estimates* can be days old, and even *live prices* "
            f"change quickly. Always check the price before you book. {updated_text(info)}")
+age = data_age_days(info)
+if age is not None and age > 3:
+    st.warning(f"The flight data is {age:.0f} days old, so prices and dates may have changed a lot. "
+               "Check every price on the booking site.", icon="⏳")
 
 codes = sorted(countries, key=lambda c: countries[c])
 data_end = last_day_of(MONTHS[-1])
@@ -411,12 +449,15 @@ with stopover_tab:
         dest = st.selectbox("Where are you going?", dests,
                             format_func=lambda d: f"{place(d)} ({d})")
         st.warning(SEPARATE_TICKETS, icon="⚠️")
-        baseline, options = cached_options(dest, visited_key, version)
+        with st.spinner("Looking for stopovers…"):
+            baseline, options = cached_options(dest, visited_key, version)
         if baseline:
             st.markdown(f"Flying from home to {place(dest)}: from **{euros(baseline[0])}** "
                         f"({price_label(baseline[1], baseline[2])}).")
         if not options:
-            st.info("No stopovers in new countries found for this destination right now.")
+            st.info(f"No stopovers in a new country found on the way to {place(dest)} right now. "
+                    "Try another destination, or check your visited list: countries you've "
+                    "been to are skipped.")
         for o in options:
             with st.container(border=True):
                 diff = ""

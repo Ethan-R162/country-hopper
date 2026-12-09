@@ -40,6 +40,7 @@ Examples
 import argparse
 import bisect
 import csv
+import os
 import sqlite3
 import time
 from collections import defaultdict
@@ -58,6 +59,9 @@ CANDIDATES_PER_COUNTRY = 40  # single-country trips kept per country
 MULTI_PER_SET = 3            # multi-country trips kept per set of countries
 EXTEND_PER_ROUTE = 15        # partial trips per city sequence that may go on to another country
 GROUND_LABEL = "estimated train/bus price"
+# Solver threads. The website sets SOLVER_WORKERS=1 (render.yaml): a small server has one
+# (shared) core, and more threads there only fight each other and overrun the time limit.
+SOLVER_WORKERS = int(os.environ.get("SOLVER_WORKERS", "8"))
 WEEKDAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]  # index = date.weekday()
 
 
@@ -432,6 +436,7 @@ def optimize(candidates, args, hint=()):
 
     solver = cp_model.CpSolver()
     solver.parameters.max_time_in_seconds = args.time_limit
+    solver.parameters.num_workers = SOLVER_WORKERS
     status = solver.solve(model)
     if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
         return [], status
@@ -503,6 +508,14 @@ def plan_trips(conn, visited, budget, start, end, min_nights=2, max_nights=8, ga
                                 quick)
         if better(quick, plan) is quick and quick != plan:
             plan, status = quick, cp_model.FEASIBLE
+        # For "why this trip": each country's cheapest round trip on its own (None if none).
+        alone = {}
+        for c in candidates:
+            if len(c["countries"]) == 1:
+                k = c["countries"][0]
+                alone[k] = min(alone.get(k, c["total"]), c["total"])
+        for trip in plan:
+            trip["alone"] = {k: alone.get(k) for k in trip["countries"]}
         result.update(plan=plan, spent=sum(c["total"] for c in plan),
                       optimal=status == cp_model.OPTIMAL)
     return result

@@ -10,6 +10,7 @@ that caps this process to one core at the given share (hard cap), and times each
     python slow_cpu_check.py --db site.db # the website's data file (default)
 
 A cap can't be lifted inside a process, so each setting runs in a fresh child process.
+Like the website, it uses SOLVER_WORKERS=1 (one solver thread) unless you set it.
 """
 
 import argparse
@@ -64,7 +65,7 @@ def run_child(cores, db):
     for label, kwargs in REQUESTS:
         t = time.perf_counter()
         r = plan_trips(conn, TYPICAL_VISITED, start=date.today(), end=last_day_of(MONTHS[-1]),
-                       time_limit=8, **kwargs)
+                       time_limit=8, **kwargs)  # the website's deadline
         n = sum(len(trip["countries"]) for trip in r["plan"])
         print(f"{label:<28} {time.perf_counter() - t:5.1f}s  {n} countries, €{r['spent']:.0f}, "
               f"{'optimal' if r['optimal'] else 'best found'}, {r['candidates']} candidates",
@@ -80,8 +81,10 @@ def main():
     if args.child is not None:
         run_child(args.child, args.db)
         return
+    env = {**os.environ, "SOLVER_WORKERS": os.environ.get("SOLVER_WORKERS", "1")}  # as on the website
     for cores in args.cores:
-        subprocess.run([sys.executable, __file__, "--child", str(cores), "--db", args.db], check=False)
+        subprocess.run([sys.executable, __file__, "--child", str(cores), "--db", args.db], check=False,
+                       env=env)
 
 
 if __name__ == "__main__":

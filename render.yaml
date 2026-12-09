@@ -13,3 +13,5 @@ services:
         value: 3.12.8
       - key: SITE_MODE        # makes every API function refuse to run
         value: "1"
+      - key: SOLVER_WORKERS   # one solver thread: a small server has one shared core
+        value: "1"
