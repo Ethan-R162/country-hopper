@@ -433,15 +433,17 @@ def max_age_days(month):
     return NEAR_HOURS / 24 if month in near_months() else FRESH_DAYS
 
 
-def run_calls(conn, calls, dry_run=False, refresh=False):
+def run_calls(conn, calls, dry_run=False, refresh=False, max_age=None):
     """Make the planned API calls, skipping any made recently.
 
     "Recently" = the last NEAR_HOURS hours for the next NEAR_MONTHS months,
     the last FRESH_DAYS days for later months. With refresh, skip nothing.
     With dry_run, just print what would happen. Returns the number of fares fetched.
+    max_age: optional function call -> days, to use other skip rules for some calls.
     """
     calls = list(dict.fromkeys(calls))  # drop exact duplicates, keep order
-    todo = [c for c in calls if refresh or not recently_fetched(conn, *c, days=max_age_days(c[3]))]
+    age = max_age or (lambda call: max_age_days(call[3]))
+    todo = [c for c in calls if refresh or not recently_fetched(conn, *c, days=age(c))]
     skipped = len(calls) - len(todo)
     minutes = len(todo) * (SLEEP_SECONDS + 0.7) / 60  # rough: pause + response time
     print(f"API calls: {len(calls)} planned, {skipped} skipped (fetched recently), "

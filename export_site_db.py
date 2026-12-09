@@ -18,6 +18,7 @@ token for this repo only, with "Contents: read and write".
 """
 
 import argparse
+import csv
 import os
 import re
 import sqlite3
@@ -59,6 +60,11 @@ def build(path=SITE_DB):
         CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
         """
     )
+    # Cities only reachable by train/bus (ground_links.csv) need their country too.
+    with open(Path(__file__).with_name("ground_links.csv"), newline="", encoding="utf-8") as f:
+        ground = {row[k].strip() for row in csv.DictReader(f) for k in ("from_city", "to_city")}
+    out.execute("INSERT INTO places SELECT * FROM src.places WHERE kind = 'city' AND code IN (%s) "
+                "AND code NOT IN (SELECT code FROM places)" % ",".join("?" * len(ground)), sorted(ground))
     n = out.execute("SELECT COUNT(*) FROM current_fares").fetchone()[0]
     out.executemany("INSERT INTO meta VALUES (?, ?)", [
         ("exported_at", datetime.now(timezone.utc).isoformat()),

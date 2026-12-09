@@ -60,11 +60,14 @@ def reference(version):
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def cached_plan(visited, budget, start, end, min_nights, max_nights, blocked,
-                depart_days, return_days, blocked_weekdays, version):
+                depart_days, return_days, blocked_weekdays, countries_per_trip,
+                min_country_nights, version):
     conn = db()
     result = plan_trips(conn, set(visited), budget, start, end, min_nights, max_nights,
-                        blocked=list(blocked), time_limit=10, depart_days=depart_days,
-                        return_days=return_days, blocked_weekdays=blocked_weekdays)
+                        blocked=list(blocked), time_limit=9, depart_days=depart_days,
+                        return_days=return_days, blocked_weekdays=blocked_weekdays,
+                        countries_per_trip=countries_per_trip,
+                        min_country_nights=min_country_nights)
     conn.close()
     return result
 
@@ -134,6 +137,48 @@ def updated_text(info):
     return f"Flight data updated {t:%d %b, %H:%M} (Copenhagen time)."
 
 
+def leg_line(i, leg, n_legs):
+    """One line per leg: icon, price, route, day, price label."""
+    if leg["kind"] == "ground":
+        return (f"🚆 {euros(leg['price'])} · {place(leg['from'])} → {place(leg['to'])} · "
+                f"{day_text(leg['dep'])} · train/bus ≈ {leg['hours']:g} h · *{leg['label']}*")
+    icon = "🛫" if i == 0 else "🛬" if i == n_legs - 1 else "✈️"
+    return (f"{icon} {euros(leg['price'])} · {place(leg['from'])} → {place(leg['to'])} · "
+            f"{day_text(leg['dep'])} · *{leg['label']}*")
+
+
+def trip_card(t):
+    """A trip: 1 country (round trip) or 2-3 countries (flights and train/bus between them)."""
+    stops, legs = t["stops"], t["legs"]
+    multi = len(stops) > 1
+    with st.container(border=True):
+        st.markdown("#### " + " + ".join(
+            f"{flag(s['country'])} {countries.get(s['country'], s['country'])}" for s in stops))
+        where = " → ".join(place(s["city"]) for s in stops)
+        st.markdown(f"{where}  \n{t['first_day']:%a %d %b} → {t['last_day']:%a %d %b} · "
+                    f"**{nights_text(t['nights'])}** · about **{euros(t['total'])}**")
+        parts = [f"Flights {euros(t['flight_cost'])}"]
+        if t["ground_cost"]:
+            parts.append(f"train/bus ≈ {euros(t['ground_cost'])}")
+        parts.append(f"stay ≈ {euros(t['stay_cost'])} (rough daily budget)")
+        stays = " · ".join(f"{nights_text(s['nights'])} {place(s['city'])}" for s in stops)
+        st.caption(" + ".join(parts) + (f"  \n{stays}" if multi else ""))
+        st.markdown("  \n".join(leg_line(i, leg, len(legs)) for i, leg in enumerate(legs)))
+        for leg in legs:
+            if leg["kind"] == "ground" and leg.get("note"):
+                st.caption(f"🚆 {place(leg['from'])} → {place(leg['to'])}: {leg['note']}")
+        if multi:
+            st.warning("**Separate tickets.** If one flight or bus is late and you miss the next, "
+                       "nobody owes you a new ticket. Leave time between legs.", icon="⚠️")
+        flights = [leg for leg in legs if leg["kind"] == "flight"]
+        names = (["Book outbound", "Book return"] if len(flights) == 2 and not multi
+                 else [f"Book flight {i + 1}" for i in range(len(flights))])
+        cols = st.columns(len(flights))
+        for col, name, leg in zip(cols, names, flights):
+            col.link_button(name, booking_link(leg["link"], leg["from"], leg["to"], str(leg["dep"])),
+                            use_container_width=True)
+
+
 # ---------- Page ----------
 
 try:
@@ -169,15 +214,22 @@ plan_tab, stopover_tab = st.tabs(["🗺️ Plan my trips", "🔀 Stopover finder
 # ---------- Tab 1: maximizer ----------
 
 with plan_tab:
-    st.markdown("Pick a budget and dates, and we'll choose the round trips from home that "
-                "add the **most new countries**.")
+    st.markdown("Pick a budget and dates, and we'll choose the trips from home that "
+                "add the **most new countries**, including trips through 2 or 3 countries.")
     data_end = last_day_of(MONTHS[-1])
     tomorrow = date.today() + timedelta(days=1)
     budget = st.number_input("Total budget in € (flights + stay)", min_value=100, max_value=20000,
                              value=1500, step=100)
     window = st.date_input("When can you travel?", value=(tomorrow, data_end),
                            min_value=tomorrow, max_value=data_end, format="DD/MM/YYYY")
-    nights = st.slider("Nights per trip", min_value=1, max_value=7, value=(2, 4))
+    nights = st.slider("Nights per trip (in total)", min_value=1, max_value=14, value=(2, 8))
+    per_trip = st.segmented_control(
+        "Countries per trip", [1, 2, 3], default=3, key="per_trip",
+        format_func=lambda n: "1 (round trips)" if n == 1 else f"Up to {n}")
+    min_country_nights = st.number_input(
+        "Nights in each country, at least", min_value=1, max_value=7, value=1,
+        disabled=(per_trip or 3) == 1,
+        help="For trips through several countries: the shortest stay in each one.")
 
     with st.expander("Which days? (optional)"):
         for key in ("depart_days", "return_days", "never_days"):
@@ -208,7 +260,7 @@ with plan_tab:
             st.session_state["plan_args"] = (
                 visited_key, float(budget), window[0], window[1], nights[0], nights[1],
                 tuple(blocked), day_numbers("depart_days"), day_numbers("return_days"),
-                day_numbers("never_days"))
+                day_numbers("never_days"), per_trip or 3, int(min_country_nights))
 
     if "plan_args" in st.session_state:
         args = st.session_state["plan_args"]
@@ -223,28 +275,13 @@ with plan_tab:
         elif not plan:
             st.info("Nothing fits that budget. Try a bigger budget or more flexible dates.")
         else:
-            st.success(f"**{len(plan)} new countries** for about **{euros(result['spent'])}** "
-                       f"of your {euros(budget)}")
+            n_countries = sum(len(t["countries"]) for t in plan)
+            st.success(f"**{n_countries} new countries** in {len(plan)} trips for about "
+                       f"**{euros(result['spent'])}** of your {euros(budget)}")
             for t in plan:
-                with st.container(border=True):
-                    st.markdown(f"#### {flag(t['country'])} {countries.get(t['country'], t['country'])}"
-                                f" · {place(t['city'])}")
-                    st.markdown(f"{t['first_day']:%a %d %b} → {t['last_day']:%a %d %b} · "
-                                f"**{nights_text(t['nights'])}** · about **{euros(t['total'])}**")
-                    st.caption(f"Flights {euros(t['out_price'] + t['ret_price'])} + "
-                               f"stay ≈ {euros(t['stay_cost'])} (rough daily budget)")
-                    st.markdown(
-                        f"🛫 {euros(t['out_price'])} · {place(t['home_out'])} → {place(t['city'])} · "
-                        f"*{t['out_label']}*  \n"
-                        f"🛬 {euros(t['ret_price'])} · {place(t['city'])} → {place(t['home_back'])} · "
-                        f"*{t['ret_label']}*")
-                    c1, c2 = st.columns(2)
-                    c1.link_button("Book outbound", booking_link(
-                        t["out_link"], t["home_out"], t["city"], str(t["out_dep"])), use_container_width=True)
-                    c2.link_button("Book return", booking_link(
-                        t["ret_link"], t["city"], t["home_back"], str(t["ret_dep"])), use_container_width=True)
+                trip_card(t)
             st.caption(f"Remaining budget: about {euros(budget - result['spent'])}. "
-                       "Each trip is booked as two one-way tickets.")
+                       "Every flight is a separate one-way ticket.")
 
 # ---------- Tab 2: stopover finder ----------
 

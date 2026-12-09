@@ -2,17 +2,30 @@
 Country maximizer: pick the set of trips that adds the most new countries within your budget.
 
 How it works
-1. Build candidate trips: fly home -> city X, stay a few nights, fly X -> home.
-   Cost = outbound fare + return fare + nights x daily cost for that country (costs.csv).
+1. Build candidate trips, step by step:
+     home -> A                       (flight)
+     A -> B -> C                     (optional: flights or train/bus between new countries)
+     last city -> home               (flight)
+   A trip visits 1 to 3 new countries. Every country gets at least --min-country-nights,
+   and the whole trip lasts --min-nights to --max-nights nights.
+   Cost = all legs + nights x daily cost for each country (costs.csv).
+   Train/bus legs come from ground_links.csv (hand-made estimates).
 2. Choose trips with an integer program (OR-Tools CP-SAT):
      - each trip is a yes/no decision
      - total cost <= budget
      - trips can't overlap (plus a rest gap between them)
-     - at most one trip per country (repeats don't add a new country)
+     - each country appears in at most one chosen trip, so it counts once
      - skip blocked dates (exams, other plans)
      - optional weekday rules: which days you leave home / fly home, and weekdays
        you never travel (e.g. a class every Wednesday)
    Objective: as many new countries as possible; among equal counts, the cheapest plan.
+
+Keeping it fast
+- Only the cheapest leg per route and day is used.
+- Legs are looked up by date with bisect (sorted lists), never by scanning everything.
+- Before adding a third country, only the cheapest few partial trips per city
+  sequence are extended.
+- At the end, only the cheapest few trips per country (or set of countries) are kept.
 
 Examples
     python maximizer.py --budget 3000
@@ -21,12 +34,14 @@ Examples
     python maximizer.py --budget 1500 --ignore-visited --no-fetch   # a typical user's plan
     python maximizer.py --budget 1500 --depart-days thu,fri,sat --return-days sun,mon
     python maximizer.py --budget 1500 --blocked-weekdays wed
+    python maximizer.py --budget 1500 --countries-per-trip 1        # round trips only
 """
 
 import argparse
 import bisect
 import csv
 import sqlite3
+import time
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -38,8 +53,11 @@ from fetch_data import (CALENDAR_MARKET, DB_PATH, MONTHS, ORIGINS, booking_link,
                         months_between, price_label, run_calls, watch_route)
 from visited import is_new, visited_set
 
-DEFAULT_DAILY_EUR = 60  # used when a country isn't in costs.csv
-CANDIDATES_PER_COUNTRY = 40  # keeps the problem small without losing good options
+DEFAULT_DAILY_EUR = 60       # used when a country isn't in costs.csv
+CANDIDATES_PER_COUNTRY = 40  # single-country trips kept per country
+MULTI_PER_SET = 3            # multi-country trips kept per set of countries
+EXTEND_PER_ROUTE = 15        # partial trips per city sequence that may go on to another country
+GROUND_LABEL = "estimated train/bus price"
 WEEKDAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]  # index = date.weekday()
 
 
@@ -106,6 +124,20 @@ def load_daily_costs(path=Path(__file__).with_name("costs.csv")):
         return {row["country_code"]: float(row["daily_eur"]) for row in csv.DictReader(f)}
 
 
+def load_ground_links(path=Path(__file__).with_name("ground_links.csv")):
+    """Train/bus links from ground_links.csv, both directions: {city: [(city, eur, hours, note)]}."""
+    links = defaultdict(list)
+    if not path.exists():
+        return links
+    with open(path, newline="", encoding="utf-8") as f:
+        for row in csv.DictReader(f):
+            a, b = row["from_city"].strip(), row["to_city"].strip()
+            eur, hours, note = float(row["eur"]), float(row["hours"]), row.get("note", "").strip()
+            links[a].append((b, eur, hours, note))
+            links[b].append((a, eur, hours, note))
+    return links
+
+
 def leg_dates(departure_at, duration):
     """(departure date, arrival date) of a leg.
 
@@ -120,110 +152,250 @@ def leg_dates(departure_at, duration):
     return t.date(), (t + timedelta(minutes=duration or 0)).date()
 
 
+def home_codes(conn):
+    """Home airports plus their city codes (MMX -> MMA), as fares may use either."""
+    o = ",".join("?" * len(ORIGINS))
+    cities = {r[0] for r in conn.execute(
+        f"SELECT city_code FROM places WHERE code IN ({o}) AND city_code IS NOT NULL", ORIGINS)}
+    return set(ORIGINS) | cities
+
+
 def load_legs(conn, max_minutes):
-    """Outbound legs (home -> X) and return legs (X -> home), with X's country.
+    """All flights we can use, as three lists of dicts: out (home -> X), back (X -> home)
+    and between (X -> Y, neither at home).
 
     Reads current_fares, so an ignav price replaces Aviasales prices for the same
     route and day. Skips flights that already departed, and legs longer than
     max_minutes door to door (connections included). A leg with unknown duration
-    is kept only if it's a direct flight.
+    is kept only if it's a direct flight (the same rule as the stopover finder).
     """
-    o = ",".join("?" * len(ORIGINS))
-    keep = ("AND f.departure_at >= date('now') "
-            "AND (f.duration <= ? OR (f.duration IS NULL AND f.transfers = 0))")
-    outbound = conn.execute(
-        f"""SELECT f.destination, p.country_code, f.departure_at, f.duration, f.price, f.origin_airport,
-                   f.link, f.source, f.observed_at
-            FROM current_fares f JOIN places p ON p.code = f.destination
-            WHERE (f.origin_airport IN ({o}) OR f.origin IN ({o})) {keep}""",
-        (*ORIGINS, *ORIGINS, max_minutes),
+    home = home_codes(conn)
+    rows = conn.execute(
+        """SELECT f.origin, f.origin_airport, f.destination, f.destination_airport,
+                  f.departure_at, f.duration, f.price, f.link, f.source, f.observed_at
+           FROM current_fares f
+           WHERE f.departure_at >= date('now')
+             AND (f.duration <= ? OR (f.duration IS NULL AND f.transfers = 0))""",
+        (max_minutes,),
     ).fetchall()
-    back = conn.execute(
-        f"""SELECT f.origin, f.departure_at, f.duration, f.price, f.destination_airport,
-                   f.link, f.source, f.observed_at
-            FROM current_fares f
-            WHERE (f.destination_airport IN ({o}) OR f.destination IN ({o})) {keep}""",
-        (*ORIGINS, *ORIGINS, max_minutes),
-    ).fetchall()
-    return outbound, back
+    out, back, between = [], [], []
+    for o, o_air, d, d_air, dep, dur, price, link, source, observed in rows:
+        from_home = o in home or o_air in home
+        to_home = d in home or d_air in home
+        if from_home and to_home:
+            continue
+        dep_day, arr_day = leg_dates(dep, dur)
+        leg = {"kind": "flight", "from": o_air if from_home else o, "to": d_air if to_home else d,
+               "dep": dep, "dep_day": dep_day, "arr_day": arr_day, "price": price, "link": link,
+               "label": price_label(source, observed)}
+        (out if from_home else back if to_home else between).append(leg)
+    return out, back, between
 
 
-def build_candidates(outbound, back, args, daily_costs, blocked, visited):
-    """Pair each outbound flight with return flights that fit the stay length.
+def cheapest_by_day(legs, key):
+    """Keep the cheapest leg per (key(leg), departure day)."""
+    best = {}
+    for leg in legs:
+        k = (key(leg), leg["dep_day"])
+        if k not in best or leg["price"] < best[k]["price"]:
+            best[k] = leg
+    return list(best.values())
 
-    Works in whole days, so Aviasales fares (with times) and ignav calendar prices
-    (dates only) can be paired with each other.
-    Nights = days between landing in X and flying home from X: land Fri, fly home Sun = 2.
+
+def index_by_city(legs, city_key):
+    """{city: legs sorted by departure day} plus the matching lists of days, for bisect."""
+    idx = defaultdict(list)
+    for leg in legs:
+        idx[leg[city_key]].append(leg)
+    days = {}
+    for city, lst in idx.items():
+        lst.sort(key=lambda l: l["dep_day"])
+        days[city] = [l["dep_day"] for l in lst]
+    return idx, days
+
+
+def legs_between(idx, days, city, first, last):
+    """Legs from `city` departing between `first` and `last` (dates, inclusive)."""
+    lst = idx.get(city)
+    if not lst:
+        return []
+    d = days[city]
+    return lst[bisect.bisect_left(d, first):bisect.bisect_right(d, last)]
+
+
+def build_candidates(out, back, between, ground, args, daily_costs, blocked, visited, country_of):
+    """All candidate trips, single- and multi-country.
+
+    A partial trip ("state") is: legs so far, the cities visited, the day we arrived
+    in the current city. From each state we can
+      - fly home (closes the trip), or
+      - move on to a new country by flight or train/bus (if under countries_per_trip).
+    Nights in a city = days between arriving there and leaving it (land Fri, leave Sun = 2).
     Weekday rules (empty = any day): args.depart_days for the flight from home,
     args.return_days for the flight home, args.blocked_weekdays for every day of the trip.
     """
-    # Index return legs by the city they leave from, sorted by departure date.
-    returns = defaultdict(list)
-    for city, dep, dur, price, home, link, source, observed in back:
-        dep_day, arr_day = leg_dates(dep, dur)
-        returns[city].append((dep_day, arr_day, price, home, link, source, observed, dep))
-    for city in returns:
-        returns[city].sort(key=lambda r: r[0])
-
     start, end = args.start, args.end
-    best = {}  # (city, outbound date, return date) -> cheapest candidate
+    per_country, max_n, min_n = args.min_country_nights, args.max_nights, args.min_nights
 
-    for city, country, dep, dur, price, home, link, source, observed in outbound:
-        if not is_new(country, visited) or city not in returns:
+    back_idx, back_days = index_by_city(cheapest_by_day(back, lambda l: l["from"]), "from")
+    link_idx, link_days = index_by_city(cheapest_by_day(between, lambda l: (l["from"], l["to"])), "from")
+
+    def daily(country):
+        return daily_costs.get(country, DEFAULT_DAILY_EUR)
+
+    def first_state(leg):
+        country = country_of.get(leg["to"])
+        # cost = legs so far + stays in the cities we've already left
+        return {"legs": [leg], "cities": [(leg["to"], country, leg["arr_day"])],
+                "route": (leg["to"],), "first_day": leg["dep_day"], "start_stay": leg["arr_day"],
+                "cost": leg["price"]}
+
+    def close(state, ret):
+        """A finished trip: state + flight home `ret`."""
+        legs = state["legs"] + [ret]
+        cities = state["cities"]
+        leave_days = [l["dep_day"] for l in legs[1:]]  # the day we leave each city
+        stops = [(city, country, (leave - arrived).days)
+                 for (city, country, arrived), leave in zip(cities, leave_days)]
+        stays = sum(n * daily(c) for _, c, n in stops)
+        flights = sum(l["price"] for l in legs if l["kind"] == "flight")
+        ground_eur = sum(l["price"] for l in legs if l["kind"] == "ground")
+        return {"legs": legs, "stops": [{"city": c, "country": k, "nights": n} for c, k, n in stops],
+                "countries": [k for _, k, _ in stops], "first_day": state["first_day"],
+                "last_day": ret["arr_day"], "nights": sum(n for _, _, n in stops),
+                "flight_cost": flights, "ground_cost": ground_eur, "stay_cost": stays,
+                "total": flights + ground_eur + stays}
+
+    # Step 1: home -> A.
+    frontier = []
+    for leg in cheapest_by_day(out, lambda l: (l["from"], l["to"])):
+        country = country_of.get(leg["to"])
+        if not country or not is_new(country, visited) or leg["dep_day"] < start:
             continue
-        out_day, arrive_day = leg_dates(dep, dur)
-        if out_day < start:
+        if args.depart_days and leg["dep_day"].weekday() not in args.depart_days:
             continue
-        if args.depart_days and out_day.weekday() not in args.depart_days:
-            continue
+        frontier.append(first_state(leg))
 
-        # Return flights leaving min_nights..max_nights days after we land.
-        lst = returns[city]
-        days = [r[0] for r in lst]
-        lo = bisect.bisect_left(days, arrive_day + timedelta(days=args.min_nights))
-        hi = bisect.bisect_right(days, arrive_day + timedelta(days=args.max_nights))
+    trips = {}  # (city sequence, first day, last day) -> cheapest trip
+    for depth in range(1, args.countries_per_trip + 1):
+        # Every partial trip may fly home. Going on to another country is allowed only for
+        # the cheapest few per city sequence ((A) or (A, B)), which keeps the search small:
+        # only the cheapest few multi-country trips per set of countries are kept anyway.
+        by_route = defaultdict(list)
+        for i, st in enumerate(frontier):
+            by_route[st["route"]].append(i)
+        may_extend = {i for ids in by_route.values()
+                      for i in sorted(ids, key=lambda i: frontier[i]["cost"])[:EXTEND_PER_ROUTE]}
+        next_frontier = []
+        for i, s in enumerate(frontier):
+            city, country, arrived = s["cities"][-1]
+            # Close: fly home after per_country.. nights here, total within min_n..max_n.
+            first = max(arrived + timedelta(days=per_country), s["start_stay"] + timedelta(days=min_n))
+            last = s["start_stay"] + timedelta(days=max_n)
+            for ret in legs_between(back_idx, back_days, city, first, last):
+                if ret["arr_day"] > end:
+                    continue
+                if args.return_days and ret["dep_day"].weekday() not in args.return_days:
+                    continue
+                if any(s["first_day"] <= b_end and ret["arr_day"] >= b_start for b_start, b_end in blocked):
+                    continue
+                if touches_weekday(s["first_day"], ret["arr_day"], args.blocked_weekdays):
+                    continue
+                # Price it first; build the full trip only for the cheapest per key (below).
+                total = s["cost"] + ret["price"] + (ret["dep_day"] - arrived).days * daily(country)
+                key = (s["route"], s["first_day"], ret["arr_day"])
+                if key not in trips or total < trips[key][0]:
+                    trips[key] = (total, s, ret)
+            if depth == args.countries_per_trip or i not in may_extend:
+                continue
+            # Extend: on to a new country, leaving room for per_country nights there too.
+            first = arrived + timedelta(days=per_country)
+            last = s["start_stay"] + timedelta(days=max_n - per_country)
+            if first > last:
+                continue
+            seen = {c for _, c, _ in s["cities"]}
+            moves = list(legs_between(link_idx, link_days, city, first, last))
+            for to, eur, hours, note in ground.get(city, []):
+                day = first
+                while day <= last:
+                    moves.append({"kind": "ground", "from": city, "to": to, "dep": day.isoformat(),
+                                  "dep_day": day, "arr_day": day, "price": eur, "link": None,
+                                  "label": GROUND_LABEL, "hours": hours, "note": note})
+                    day += timedelta(days=1)
+            for move in moves:
+                to_country = country_of.get(move["to"])
+                if not to_country or to_country in seen or not is_new(to_country, visited):
+                    continue
+                nights_here = (move["dep_day"] - arrived).days
+                state = {"legs": s["legs"] + [move],
+                         "cities": s["cities"] + [(move["to"], to_country, move["arr_day"])],
+                         "route": s["route"] + (move["to"],),
+                         "first_day": s["first_day"], "start_stay": s["start_stay"],
+                         "cost": s["cost"] + move["price"] + nights_here * daily(country)}
+                next_frontier.append(state)
+        frontier = next_frontier
 
-        for ret_day, ret_arrive_day, ret_price, ret_home, ret_link, ret_source, ret_observed, ret_dep in lst[lo:hi]:
-            nights = (ret_day - arrive_day).days
-            if ret_arrive_day > end:
-                continue
-            if args.return_days and ret_day.weekday() not in args.return_days:
-                continue
-            first_day, last_day = out_day, ret_arrive_day
-            if any(first_day <= b_end and last_day >= b_start for b_start, b_end in blocked):
-                continue
-            if touches_weekday(first_day, last_day, args.blocked_weekdays):
-                continue
+    # trips holds (total, partial trip, flight home); full details are built at the end.
+    def countries_of(item):
+        return [c for _, c, _ in item[1]["cities"]]
 
-            daily = daily_costs.get(country, DEFAULT_DAILY_EUR)
-            total = price + ret_price + nights * daily
-            key = (city, first_day, last_day)
-            if key not in best or total < best[key]["total"]:
-                best[key] = {
-                    "city": city, "country": country,
-                    "first_day": first_day, "last_day": last_day, "nights": nights,
-                    "out_price": price, "ret_price": ret_price,
-                    "stay_cost": nights * daily, "total": total,
-                    "home_out": home, "home_back": ret_home,
-                    "out_dep": dep, "ret_dep": ret_dep,
-                    "out_link": link, "ret_link": ret_link,
-                    "out_label": price_label(source, observed),
-                    "ret_label": price_label(ret_source, ret_observed),
-                }
+    # A multi-country trip only helps if it's cheaper than flying to the same countries
+    # on separate round trips. (Countries without a round trip always count as worth it.)
+    cheapest_single = {}
+    for item in trips.values():
+        if len(item[1]["route"]) == 1:
+            c = countries_of(item)[0]
+            cheapest_single[c] = min(cheapest_single.get(c, item[0]), item[0])
 
-    # Keep the cheapest few per country so the solver stays fast.
-    by_country = defaultdict(list)
-    for c in best.values():
-        by_country[c["country"]].append(c)
+    def worth_it(item):
+        countries = countries_of(item)
+        return len(countries) == 1 or item[0] < sum(cheapest_single.get(c, float("inf"))
+                                                     for c in countries)
+
+    # Keep the cheapest few per country (single) or per set of countries (multi).
+    groups = defaultdict(list)
+    for item in trips.values():
+        if worth_it(item):
+            groups[frozenset(countries_of(item))].append(item)
     candidates = []
-    for trips in by_country.values():
-        trips.sort(key=lambda t: t["total"])
-        candidates.extend(trips[:CANDIDATES_PER_COUNTRY])
+    for key, group in groups.items():
+        group.sort(key=lambda item: item[0])
+        keep = CANDIDATES_PER_COUNTRY if len(key) == 1 else MULTI_PER_SET
+        candidates.extend(close(state, ret) for _, state, ret in group[:keep])
     return candidates
 
 
-def optimize(candidates, args):
-    """Choose trips with CP-SAT. Returns the chosen candidates."""
+def greedy_plan(candidates, args):
+    """A quick plan without the solver: take trips cheapest-per-new-country first, skipping
+    any that would go over budget, overlap a chosen trip (plus rest gap) or repeat a country.
+    Not always the best, but instant, so there's always a plan even on a slow server."""
+    plan, spent, used, busy = [], 0, set(), []
+    gap = timedelta(days=args.gap_days)
+    for c in sorted(candidates, key=lambda c: c["total"] / len(c["countries"])):
+        if spent + c["total"] > args.budget or used & set(c["countries"]):
+            continue
+        if args.max_trips and len(plan) >= args.max_trips:
+            break
+        if any(c["first_day"] <= b_last + gap and b_first <= c["last_day"] + gap for b_first, b_last in busy):
+            continue
+        plan.append(c)
+        spent += c["total"]
+        used |= set(c["countries"])
+        busy.append((c["first_day"], c["last_day"]))
+    return sorted(plan, key=lambda c: c["first_day"])
+
+
+def better(plan_a, plan_b):
+    """The plan with more countries; if equal, the cheaper one."""
+    key = lambda p: (count_countries(p), -sum(c["total"] for c in p))
+    return plan_a if key(plan_a) >= key(plan_b) else plan_b
+
+
+def optimize(candidates, args, hint=()):
+    """Choose trips with CP-SAT. Returns (chosen candidates, solver status).
+
+    hint: candidates of a known good plan; the solver starts from there.
+    """
     model = cp_model.CpModel()
     chosen = [model.new_bool_var(f"trip_{i}") for i in range(len(candidates))]
 
@@ -235,10 +407,11 @@ def optimize(candidates, args):
         intervals.append(model.new_optional_fixed_size_interval_var(start, length, chosen[i], f"iv_{i}"))
     model.add_no_overlap(intervals)
 
-    # At most one trip per country.
+    # Each country in at most one chosen trip, so every country counts once.
     by_country = defaultdict(list)
     for i, c in enumerate(candidates):
-        by_country[c["country"]].append(chosen[i])
+        for country in c["countries"]:
+            by_country[country].append(chosen[i])
     for trips in by_country.values():
         model.add(sum(trips) <= 1)
 
@@ -250,7 +423,12 @@ def optimize(candidates, args):
 
     # Maximize countries first (big weight), then prefer the cheaper plan.
     big = int(args.budget) + 1
-    model.maximize(sum(big * x for x in chosen) - sum(cost * x for cost, x in zip(costs, chosen)))
+    model.maximize(sum(big * len(c["countries"]) * x for c, x in zip(candidates, chosen))
+                   - sum(cost * x for cost, x in zip(costs, chosen)))
+
+    hinted = {id(c) for c in hint}
+    for c, x in zip(candidates, chosen):
+        model.add_hint(x, id(c) in hinted)
 
     solver = cp_model.CpSolver()
     solver.parameters.max_time_in_seconds = args.time_limit
@@ -261,6 +439,10 @@ def optimize(candidates, args):
     return sorted(picked, key=lambda c: c["first_day"]), status
 
 
+def count_countries(plan):
+    return sum(len(c["countries"]) for c in plan)
+
+
 def last_day_of(month):
     """'2027-05' -> date(2027, 5, 31)."""
     y, m = map(int, month.split("-"))
@@ -268,37 +450,59 @@ def last_day_of(month):
     return first_of_next - timedelta(days=1)
 
 
-def plan_trips(conn, visited, budget, start, end, min_nights=2, max_nights=4, gap_days=3,
+def plan_trips(conn, visited, budget, start, end, min_nights=2, max_nights=8, gap_days=3,
                blocked=(), max_flight_hours=12, max_trips=0, time_limit=30,
-               depart_days=(), return_days=(), blocked_weekdays=()):
-    """The maximizer's core: read fares, build round trips, choose the best set.
+               depart_days=(), return_days=(), blocked_weekdays=(),
+               countries_per_trip=3, min_country_nights=1):
+    """The maximizer's core: read fares, build trips, choose the best set.
 
     Only READS the database (no API calls), so the website can use it too.
     Returns a dict: plan (list of trips, by date), spent, optimal (True if proven best),
-    candidates, countries (with any round trip), defaulted (countries using the
-    default daily cost), weekday_rules_block (True if trips exist but the weekday
-    rules rule them all out).
+    candidates, multi (how many candidates visit 2+ countries), countries (with any
+    trip), defaulted (countries using the default daily cost), weekday_rules_block
+    (True if trips exist but the weekday rules rule them all out).
     Weekdays are numbers, Monday = 0 (as date.weekday()); empty = any day.
+    time_limit: seconds for the WHOLE call (reading, building and solving), so the
+    website answers in time even on a slow server; the solver gets what's left.
     """
+    started = time.monotonic()
     settings = SimpleNamespace(budget=budget, start=start, end=end, min_nights=min_nights,
                                max_nights=max_nights, gap_days=gap_days, max_trips=max_trips,
                                time_limit=time_limit, depart_days=set(depart_days),
-                               return_days=set(return_days), blocked_weekdays=set(blocked_weekdays))
-    outbound, back = load_legs(conn, max_flight_hours * 60)
+                               return_days=set(return_days), blocked_weekdays=set(blocked_weekdays),
+                               countries_per_trip=countries_per_trip,
+                               min_country_nights=min_country_nights)
+    out, back, between = load_legs(conn, max_flight_hours * 60)
+    ground = load_ground_links()
+    country_of = dict(conn.execute("SELECT code, country_code FROM places"))
     daily_costs = load_daily_costs()
-    candidates = build_candidates(outbound, back, settings, daily_costs, list(blocked), visited)
-    countries = {c["country"] for c in candidates}
+
+    def build(s):
+        return build_candidates(out, back, between, ground, s, daily_costs, list(blocked), visited,
+                                country_of)
+
+    candidates = build(settings)
+    countries = {k for c in candidates for k in c["countries"]}
     result = {"plan": [], "spent": 0, "optimal": False, "candidates": len(candidates),
+              "multi": sum(len(c["countries"]) > 1 for c in candidates),  # counted after pruning
               "countries": len(countries), "defaulted": sorted(countries - set(daily_costs)),
               "weekday_rules_block": False}
     if not candidates and (depart_days or return_days or blocked_weekdays):
         # Would there be trips without the weekday rules? Then the rules are the reason.
         no_rules = SimpleNamespace(**{**vars(settings), "depart_days": set(),
                                       "return_days": set(), "blocked_weekdays": set()})
-        result["weekday_rules_block"] = bool(
-            build_candidates(outbound, back, no_rules, daily_costs, list(blocked), visited))
+        result["weekday_rules_block"] = bool(build(no_rules))
     if candidates:
-        plan, status = optimize(candidates, settings)
+        # First the round trips only (small and fast), then everything, starting from
+        # that plan, so multi-country trips can only make the plan better.
+        # A quick greedy plan first: the solver starts from it and can only do better,
+        # and if the solver runs out of time (slow server) we still have a plan.
+        quick = greedy_plan(candidates, settings)
+        left = max(0.5, time_limit - (time.monotonic() - started))
+        plan, status = optimize(candidates, SimpleNamespace(**{**vars(settings), "time_limit": left}),
+                                quick)
+        if better(quick, plan) is quick and quick != plan:
+            plan, status = quick, cp_model.FEASIBLE
         result.update(plan=plan, spent=sum(c["total"] for c in plan),
                       optimal=status == cp_model.OPTIMAL)
     return result
@@ -333,8 +537,12 @@ def main():
     p.add_argument("--start", type=parse_date, default=date.today(), help="default: today")
     p.add_argument("--end", type=parse_date, default=last_day_of(MONTHS[-1]),
                    help="default: end of the fetched months")
-    p.add_argument("--min-nights", type=int, default=2)
-    p.add_argument("--max-nights", type=int, default=4)
+    p.add_argument("--min-nights", type=int, default=2, help="shortest trip, in nights")
+    p.add_argument("--max-nights", type=int, default=8, help="longest trip, in nights")
+    p.add_argument("--min-country-nights", type=int, default=1,
+                   help="nights in each country of a multi-country trip, at least")
+    p.add_argument("--countries-per-trip", type=int, default=3, choices=(1, 2, 3),
+                   help="1 = round trips only")
     p.add_argument("--gap-days", type=int, default=3, help="rest days between trips")
     p.add_argument("--max-trips", type=int, default=0, help="0 = no limit")
     p.add_argument("--blocked", nargs="*", help="date ranges to avoid, e.g. 2027-03-15:2027-03-22")
@@ -365,10 +573,12 @@ def main():
     result = plan_trips(conn, visited_set(args.ignore_visited), args.budget, args.start, args.end,
                         args.min_nights, args.max_nights, args.gap_days, parse_blocked(args.blocked),
                         args.max_flight_hours, args.max_trips, args.time_limit,
-                        args.depart_days, args.return_days, args.blocked_weekdays)
+                        args.depart_days, args.return_days, args.blocked_weekdays,
+                        args.countries_per_trip, args.min_country_nights)
     conn.close()
 
-    print(f"{result['candidates']} candidate trips covering {result['countries']} new countries")
+    print(f"{result['candidates']} candidate trips ({result['multi']} multi-country) "
+          f"covering {result['countries']} new countries")
     if result["defaulted"]:
         print(f"No row in costs.csv, so used the €{DEFAULT_DAILY_EUR}/day default for: "
               f"{', '.join(result['defaulted'])}")
@@ -384,23 +594,33 @@ def main():
         return
 
     label = "optimal" if result["optimal"] else "best found in time limit"
-    print(f"\nPlan ({label}): {len(plan)} new countries, about €{spent:.0f} of €{args.budget:.0f}\n")
+    countries = sum(len(c["countries"]) for c in plan)
+    print(f"\nPlan ({label}): {countries} new countries in {len(plan)} trips, "
+          f"about €{spent:.0f} of €{args.budget:.0f}\n")
     conn = sqlite3.connect(DB_PATH)
     for c in plan:
-        print(f"{c['first_day']:%a %d %b} -> {c['last_day']:%a %d %b}  {c['country']}  {c['city']}  "
-              f"{c['nights']} nights  ~€{c['total']:.0f}  (flights €{c['out_price'] + c['ret_price']:.0f}"
-              f" + stay ~€{c['stay_cost']:.0f})")
-        print(f"    out  €{c['out_price']:>4.0f}  {c['home_out']} -> {c['city']}  {c['out_label']}")
-        print(f"    back €{c['ret_price']:>4.0f}  {c['city']} -> {c['home_back']}  {c['ret_label']}")
-        print(f"    Book: {booking_link(c['out_link'], c['home_out'], c['city'], c['out_dep'])}")
-        print(f"          {booking_link(c['ret_link'], c['city'], c['home_back'], c['ret_dep'])}")
-        watch_route(conn, c["home_out"], c["city"], "maximizer")
-        watch_route(conn, c["city"], c["home_back"], "maximizer")
+        where = " + ".join(f"{s['country']} {s['city']} ({s['nights']}n)" for s in c["stops"])
+        print(f"{c['first_day']:%a %d %b} -> {c['last_day']:%a %d %b}  {where}  ~€{c['total']:.0f}  "
+              f"(flights €{c['flight_cost']:.0f}"
+              + (f" + train/bus ~€{c['ground_cost']:.0f}" if c["ground_cost"] else "")
+              + f" + stay ~€{c['stay_cost']:.0f})")
+        for leg in c["legs"]:
+            if leg["kind"] == "ground":
+                print(f"    €{leg['price']:>4.0f}  {leg['from']} -> {leg['to']}  {leg['dep_day']:%a %d %b}  "
+                      f"train/bus ~{leg['hours']:g} h, {leg['label']}. {leg['note']}")
+            else:
+                print(f"    €{leg['price']:>4.0f}  {leg['from']} -> {leg['to']}  {leg['dep_day']:%a %d %b}  "
+                      f"{leg['label']}")
+                print(f"           {booking_link(leg['link'], leg['from'], leg['to'], leg['dep'])}")
+                watch_route(conn, leg["from"], leg["to"], "maximizer")
+        if len(c["legs"]) > 2:
+            print("    Separate tickets: if one flight is late, the next airline owes you nothing.")
     conn.commit()
     conn.close()
     print(f"\nRemaining budget: about €{args.budget - spent:.0f}")
     print("Cached estimates can be days old, and live prices change too. Check before booking.")
     print("Stay costs are rough estimates from costs.csv: edit it to match how you travel.")
+    print("Train/bus prices are rough estimates from ground_links.csv.")
 
 
 if __name__ == "__main__":
