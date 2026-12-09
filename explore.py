@@ -25,7 +25,8 @@ SELECT
     f.departure_at            AS departure_at,
     f.transfers               AS transfers,
     f.source                  AS source,
-    f.observed_at             AS observed_at
+    f.observed_at             AS observed_at,
+    f.link                    AS link
 FROM current_fares f          -- ignav price wins over Aviasales for the same route and day
 JOIN places p         ON p.code = f.destination
 LEFT JOIN countries c ON c.code = p.country_code
@@ -41,6 +42,25 @@ ORDER BY cheapest
 # row that had the minimum price. PostgreSQL doesn't allow this.
 
 
+def cheapest_new_countries(conn, visited):
+    """The cheapest one-way flight from home to each new country, cheapest first.
+
+    Only READS the database (the website uses it too). Returns a list of dicts:
+    country, country_name, price, origin, destination, place_name, departure_at,
+    transfers, link, label.
+    """
+    rows = conn.execute(QUERY, ORIGINS + ORIGINS).fetchall()
+    keys = ["country", "country_name", "price", "origin", "destination", "place_name",
+            "departure_at", "transfers", "source", "observed_at", "link"]
+    result = []
+    for row in rows:
+        r = dict(zip(keys, row))
+        if is_new(r["country"], visited):
+            r["label"] = price_label(r.pop("source"), r.pop("observed_at"))
+            result.append(r)
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description="Cheapest new countries from home.")
     parser.add_argument("--ignore-visited", action="store_true", help="treat only DK and SE as visited")
@@ -49,18 +69,19 @@ def main():
 
     conn = sqlite3.connect(DB_PATH)
     create_tables(conn)  # makes sure the current_fares view exists
-    rows = conn.execute(QUERY, ORIGINS + ORIGINS).fetchall()
+    total = conn.execute(f"SELECT COUNT(*) FROM ({QUERY})", ORIGINS + ORIGINS).fetchone()[0]
+    new = cheapest_new_countries(conn, visited)
     conn.close()
 
-    new = [r for r in rows if is_new(r[0], visited)]
-    print(f"{len(new)} new countries reachable ({len(rows)} countries in the data)\n")
+    print(f"{len(new)} new countries reachable ({total} countries in the data)" + chr(10))
     print(f"{'Country':<24}{'From':<6}{'To':<22}{'Price':>6}  {'Date':<12}{'Stops':<7}Price type")
-    for country, name, price, origin, dest, place, dep, transfers, source, observed in new[:40]:
-        stops = transfers if transfers is not None else "-"
-        print(f"{(name or country):<24}{origin:<6}{(place or dest)[:20]:<22}{price:>5.0f}€  {dep[:10]:<12}"
-              f"{stops:<7}{price_label(source, observed)}")
+    for r in new[:40]:
+        stops = r["transfers"] if r["transfers"] is not None else "-"
+        print(f"{(r['country_name'] or r['country']):<24}{r['origin']:<6}"
+              f"{(r['place_name'] or r['destination'])[:20]:<22}{r['price']:>5.0f}€  "
+              f"{r['departure_at'][:10]:<12}{stops:<7}{r['label']}")
 
-    print("\nCached estimates can be days old, and live prices change too. Check before booking.")
+    print(chr(10) + "Cached estimates can be days old, and live prices change too. Check before booking.")
 
 
 if __name__ == "__main__":

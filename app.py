@@ -18,6 +18,7 @@ import streamlit as st
 
 import site_data
 from fetch_data import MONTHS, USER_TZ, booking_link, price_label, upcoming_months
+from explore import cheapest_new_countries
 from maximizer import last_day_of, plan_trips
 from stopover_finder import POPULAR_DESTINATIONS, find_options
 from visited import AVOID, TYPICAL_VISITED
@@ -70,6 +71,14 @@ def cached_plan(visited, budget, start, end, min_nights, max_nights, blocked,
                         min_country_nights=min_country_nights)
     conn.close()
     return result
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def cached_cheapest(visited, version):
+    conn = db()
+    rows = cheapest_new_countries(conn, set(visited))
+    conn.close()
+    return rows
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -209,7 +218,7 @@ visited = st.multiselect(
 )
 visited_key = tuple(sorted(set(visited) | TYPICAL_VISITED))  # home countries always count
 
-plan_tab, stopover_tab = st.tabs(["🗺️ Plan my trips", "🔀 Stopover finder"])
+plan_tab, cheapest_tab, stopover_tab = st.tabs(["🗺️ Plan trips", "💸 Cheapest", "🔀 Stopovers"])
 
 # ---------- Tab 1: maximizer ----------
 
@@ -283,7 +292,37 @@ with plan_tab:
             st.caption(f"Remaining budget: about {euros(budget - result['spent'])}. "
                        "Every flight is a separate one-way ticket.")
 
-# ---------- Tab 2: stopover finder ----------
+# ---------- Tab 2: cheapest new countries ----------
+
+with cheapest_tab:
+    st.markdown("The **cheapest one-way flight** from Copenhagen or Malmö to each country "
+                "you haven't visited yet, cheapest first.")
+    with st.spinner("Finding the cheapest flights…"):
+        cheapest = cached_cheapest(visited_key, version)
+    if not cheapest:
+        st.info("No flights to new countries in the data right now. Try removing a country "
+                "from your visited list.")
+    shown = 20
+    for i, r in enumerate(cheapest):
+        if i == shown:
+            more = st.expander(f"Show {len(cheapest) - shown} more countries")
+        box = more if i >= shown else st
+        with box.container(border=True):
+            name = r["country_name"] or countries.get(r["country"], r["country"])
+            stops = ""
+            if r["transfers"] is not None:
+                stops = {0: "direct", 1: "1 stop"}.get(r["transfers"], f"{r['transfers']} stops")
+            st.markdown(f"**{flag(r['country'])} {name}** · {place(r['destination'])}  "
+                        + chr(10) + f"from **{euros(r['price'])}** one-way · {place(r['origin'])} → "
+                        f"{place(r['destination'])} · {day_text(r['departure_at'])}"
+                        + (f" · {stops}" if stops else "") + f" · *{r['label']}*")
+            st.link_button("Book", booking_link(r["link"], r["origin"], r["destination"],
+                                                r["departure_at"]), use_container_width=True)
+    if cheapest:
+        st.caption("One-way prices for the cheapest day we know of. The trip planner adds "
+                   "the flight home and a rough daily budget.")
+
+# ---------- Tab 3: stopover finder ----------
 
 with stopover_tab:
     st.markdown("Already going somewhere? Stop for a night or more in a **new country on the way**, "
