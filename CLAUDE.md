@@ -52,6 +52,7 @@ Personal notes live in a git-ignored local file (not in the public repo): @CLAUD
 - `costs.csv` — rough daily cost per country in € (I adjust these by hand)
 - `compare_markets.py` — compares how many fares each Aviasales market returns
 - `daily_fetch.bat` — runs fetch_data.py and fetch_links.py --daily via Windows Task Scheduler, exports site.db, logs to fetch.log
+- `daily_task.py` / `register_daily_task.ps1` — hidden scheduled run (pythonw, wakes the PC, keeps it awake, retries 3x, skips if done today) and the task setup
 - `site_map.py` / `iso3.csv` — Plotly world map for the plan tab (XK → XKX)
 - `site_ics.py` — calendar (.ics) export of a plan
 - `share.py` — plan inputs in URL query params (shareable plans, no accounts)

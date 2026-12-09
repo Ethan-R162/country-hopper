@@ -97,19 +97,29 @@ keeps the data fresh. `fetch_data.py` is safe to run as often as you like:
   (`MONTHS_AHEAD` in `fetch_data.py`).
 - `--dry-run` shows what a run would fetch; `--refresh` refetches everything.
 
-`daily_fetch.bat` runs `fetch_data.py` and appends its output (with a timestamp) to
-`fetch.log`, which is git-ignored. To schedule it every day at 06:00 in PowerShell
-(if the computer is asleep at 06:00, it runs as soon as it wakes):
+`daily_fetch.bat` runs the fetch steps and appends their output (with a timestamp) to
+`fetch.log`, which is git-ignored. It exits with 1 if any step failed.
+The scheduled task runs it through `daily_task.py` with `pythonw.exe`, so **no window
+appears**. `daily_task.py`:
+
+- keeps the PC awake while it runs (a PC woken by the task would otherwise go back to sleep);
+- retries the run up to 3 times, 15 minutes apart, if a step fails (recently made calls
+  are skipped, so a retry only redoes what's missing);
+- writes the date to `daily_done.txt` (git-ignored) when a run finishes, and does nothing if
+  today's run is already done.
+
+Set up the task once (or again after changes):
 
 ```powershell
-$action   = New-ScheduledTaskAction -Execute "C:\dev\country-hopper\daily_fetch.bat" -WorkingDirectory "C:\dev\country-hopper"
-$trigger  = New-ScheduledTaskTrigger -Daily -At 6:00am
-$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries
-Register-ScheduledTask -TaskName "Country Hopper fetch" -Action $action -Trigger $trigger -Settings $settings
+powershell -ExecutionPolicy Bypass -File register_daily_task.ps1
 ```
 
-Run it now: `Start-ScheduledTask "Country Hopper fetch"`. Remove it:
-`Unregister-ScheduledTask "Country Hopper fetch"`. It only runs while you're logged in.
+It runs daily at 06:00 and **wakes the PC** for it, also starts at logon (to catch up on a
+missed or interrupted run), keeps going on battery, and may run up to 3 hours. Waking needs
+"Allow wake timers" on in the Windows power plan (on by default when plugged in; off on
+battery). Run it now: `Start-ScheduledTask "Country Hopper fetch"` (or
+`python daily_task.py --force`). Remove it: `Unregister-ScheduledTask "Country Hopper fetch"`.
+It only runs while you're logged in (or at logon).
 
 To refresh the route calendars as well, add `stopover_finder.py <city>` or
 `maximizer.py --budget 3000` to the same command: they follow the same skip rules.
@@ -131,6 +141,7 @@ schedule; all other city-to-city routes once a week. That's about 450 Aviasales 
 - `ground_links.csv`: hand-edited train/bus links between neighbour cities (estimated prices)
 - `compare_markets.py`: compares how many fares each Aviasales market returns
 - `daily_fetch.bat`: runs `fetch_data.py` and `fetch_links.py --daily`, exports `site.db`, logs to `fetch.log`
+- `daily_task.py`, `register_daily_task.ps1`: the hidden scheduled run (wakes the PC, retries) and its setup
 - `app.py`: the website (Streamlit); reads only `site.db`
 - `site_data.py`: the website's data: downloads `site.db`, opens it read-only
 - `site_map.py`: the world map on the plan tab (Plotly); `iso3.csv` maps country codes for it (XK → XKX)
