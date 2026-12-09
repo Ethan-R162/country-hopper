@@ -153,6 +153,8 @@ def create_tables(conn):
     add_column(conn, "fares", "source", "TEXT DEFAULT 'aviasales'")  # 'aviasales' or 'ignav'
     add_column(conn, "fares", "observed_at", "TEXT")                 # when ignav saw the price (UTC)
     add_column(conn, "places", "city_code", "TEXT")                  # an airport's city (MMX -> MMA)
+    add_column(conn, "places", "lat", "REAL")                        # city coordinates, to find
+    add_column(conn, "places", "lon", "REAL")                        # nearby cities (fetch_links.py)
     conn.execute("CREATE INDEX IF NOT EXISTS fares_route_day ON fares (source, origin, destination, departure_at)")
 
     # current_fares: all fares, except that when ignav has a price for a route on a
@@ -191,9 +193,11 @@ def load_reference_data(conn):
 
     cities = get_json(f"{BASE}/data/en/cities.json")
     conn.executemany(
-        """INSERT OR REPLACE INTO places (code, name, country_code, kind, city_code)
-           VALUES (?, ?, ?, 'city', ?)""",
-        [(c["code"], c.get("name"), c.get("country_code"), c["code"]) for c in cities],
+        """INSERT OR REPLACE INTO places (code, name, country_code, kind, city_code, lat, lon)
+           VALUES (?, ?, ?, 'city', ?, ?, ?)""",
+        [(c["code"], c.get("name"), c.get("country_code"), c["code"],
+          (c.get("coordinates") or {}).get("lat"), (c.get("coordinates") or {}).get("lon"))
+         for c in cities],
     )
 
     # Airports second, but never overwrite a city that shares the same code.
