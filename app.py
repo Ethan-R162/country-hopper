@@ -12,6 +12,7 @@ Local test with your own data:
     set SITE_MODE=1 & set SITE_DB_LOCAL=site.db & streamlit run app.py
 """
 
+import os
 import sqlite3
 from datetime import date, datetime, timedelta
 from urllib.parse import urlencode
@@ -20,6 +21,7 @@ import streamlit as st
 
 import share
 import site_data
+from site_about import ABOUT_TEXT, contact_line
 from site_ics import plan_to_ics
 from site_map import PLANNED_COLOR, VISITED_COLOR, world_map
 from fetch_data import MONTHS, USER_TZ, booking_link, price_label, upcoming_months
@@ -484,3 +486,7 @@ st.divider()
 st.caption("Booking links go to Aviasales. Prices come from Aviasales (cached) and ignav (live) "
            "and are estimates, not offers. Stay costs are rough daily budgets. "
            "We don't suggest Russia or Belarus.")
+
+with st.expander("ℹ️ About Country Hopper"):
+    st.markdown(ABOUT_TEXT)
+    st.markdown(contact_line(os.environ.get("SITE_CONTACT", "")))

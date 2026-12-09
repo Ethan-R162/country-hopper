@@ -212,6 +212,11 @@ A plan is cut off after 8 seconds (the best plan found so far is shown). On Rend
 `SOLVER_WORKERS=1` keeps the solver to one thread; `slow_cpu_check.py` checks that plans
 stay under 10 seconds on a slow CPU. The site warns when `site.db` is more than 3 days old.
 
+At the bottom, a collapsible **About** section (text in `site_about.py`) explains how it works
+and where prices come from, and has the affiliate disclosure and a privacy note. The contact
+line reads the `SITE_CONTACT` environment variable (set it in the Render dashboard, so your
+email isn't in the public repo); without it, it says "Contact details coming soon."
+
 - **It never calls an API.** It only reads `site.db`, opened read-only, and runs with
   `SITE_MODE=1`, which makes every API function refuse to run. The server has no API keys.
 - **Data flow:** your computer fetches (`daily_fetch.bat`), then `export_site_db.py` builds
