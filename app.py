@@ -26,7 +26,7 @@ from site_ics import plan_to_ics
 from site_map import PLANNED_COLOR, VISITED_COLOR, world_map
 from fetch_data import MONTHS, USER_TZ, booking_link, price_label, upcoming_months
 from explore import cheapest_new_countries
-from maximizer import last_day_of, plan_trips
+from maximizer import SITE_PLAN_SECONDS, last_day_of, plan_trips
 from stopover_finder import POPULAR_DESTINATIONS, find_options
 from homes import DEFAULT_HOME, get_home, site_homes
 from visited import AVOID
@@ -75,7 +75,7 @@ def cached_plan(visited, budget, start, end, min_nights, max_nights, blocked,
                 min_country_nights, origins, version):
     conn = db()
     result = plan_trips(conn, set(visited), budget, start, end, min_nights, max_nights,
-                        blocked=list(blocked), time_limit=8, depart_days=depart_days,
+                        blocked=list(blocked), time_limit=SITE_PLAN_SECONDS, depart_days=depart_days,
                         return_days=return_days, blocked_weekdays=blocked_weekdays,
                         countries_per_trip=countries_per_trip,
                         min_country_nights=min_country_nights, origins=origins)
@@ -278,7 +278,10 @@ def trip_card(t):
 
 try:
     countries, places, info = reference(data_file())
-except Exception:
+except site_data.DataUnavailable as e:
+    st.error(str(e))
+    st.stop()
+except Exception:  # e.g. a damaged or old site.db
     st.error("Flight data isn't available right now. Please try again in a few minutes.")
     st.stop()
 version = info.get("exported_at", "")

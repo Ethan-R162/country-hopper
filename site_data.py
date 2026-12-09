@@ -25,9 +25,16 @@ CACHE = Path(tempfile.gettempdir()) / "country_hopper_site.db"
 REFRESH_HOURS = 6
 
 
+class DataUnavailable(Exception):
+    """site.db can't be found or downloaded; the message is safe to show to visitors."""
+
+
 def db_path():
     """Path to a current site.db, downloading it if missing or older than REFRESH_HOURS."""
     if LOCAL:
+        if not Path(LOCAL).exists():
+            raise DataUnavailable(f"SITE_DB_LOCAL points to {LOCAL}, which doesn't exist. "
+                                  "Build it with: python export_site_db.py --no-upload")
         return Path(LOCAL)
     fresh = CACHE.exists() and time.time() - CACHE.stat().st_mtime < REFRESH_HOURS * 3600
     if not fresh:
@@ -38,8 +45,9 @@ def db_path():
             tmp.write_bytes(r.content)
             tmp.replace(CACHE)
         except requests.RequestException:
-            if not CACHE.exists():
-                raise  # no data at all: let the site show an error
+            if not CACHE.exists():  # no data at all
+                raise DataUnavailable("The flight data couldn't be downloaded right now. "
+                                      "Please try again in a few minutes.")
             # otherwise keep using the older copy
     return CACHE
 

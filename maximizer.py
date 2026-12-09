@@ -56,6 +56,8 @@ from homes import DEFAULT_HOME, HOMES, get_home, not_ready_note
 from visited import is_new, visited_set
 
 DEFAULT_DAILY_EUR = 60       # used when a country isn't in costs.csv
+SITE_PLAN_SECONDS = 6.5      # the website's deadline per plan: under 10 s with page rendering,
+                             # even at 0.1 CPU core (check with slow_cpu_check.py)
 CANDIDATES_PER_COUNTRY = 40  # single-country trips kept per country
 MULTI_PER_SET = 3            # multi-country trips kept per set of countries
 EXTEND_PER_ROUTE = 15        # partial trips per city sequence that may go on to another country
@@ -127,8 +129,19 @@ def fetch_round_trip_calendars(conn, args):
 
 
 def load_daily_costs(path=Path(__file__).with_name("costs.csv")):
+    """{country: € per day} from costs.csv. A missing file means every country uses
+    DEFAULT_DAILY_EUR (plan_trips reports them in 'defaulted'); a bad row is a clear error."""
+    if not Path(path).exists():
+        return {}
+    costs = {}
     with open(path, newline="", encoding="utf-8") as f:
-        return {row["country_code"]: float(row["daily_eur"]) for row in csv.DictReader(f)}
+        for line, row in enumerate(csv.DictReader(f), start=2):
+            try:
+                costs[row["country_code"].strip()] = float(row["daily_eur"])
+            except (KeyError, TypeError, ValueError, AttributeError):
+                raise ValueError(f"{Path(path).name} line {line}: expected country_code,daily_eur "
+                                 f"with a number, got {row}") from None
+    return costs
 
 
 def load_ground_links(path=Path(__file__).with_name("ground_links.csv")):

@@ -33,9 +33,13 @@ from fetch_data import DB_PATH, create_tables  # also loads .env
 SITE_DB = Path("site.db")
 RELEASE_TAG = "data-latest"
 ASSET_NAME = "site.db"
+MIN_UPLOAD_FARES = 1000  # never replace the website's data with a nearly empty file
 
 
 def build(path=SITE_DB):
+    if not Path(DB_PATH).exists():
+        raise SystemExit(f"No {DB_PATH} here ({Path.cwd()}). Run fetch_data.py first, "
+                         "from the project folder.")
     src = sqlite3.connect(DB_PATH)
     create_tables(src)  # make sure the current_fares view is up to date
     src.close()
@@ -127,6 +131,13 @@ def main():
     path = build()
     if args.no_upload:
         return
+    conn = sqlite3.connect(path)
+    n = int(dict(conn.execute("SELECT key, value FROM meta").fetchall())["fares"])
+    conn.close()
+    if n < MIN_UPLOAD_FARES:
+        raise SystemExit(f"Only {n} upcoming fares in {path}: not uploading, so the website keeps "
+                         f"its current data. Check that fetch_data.py ran (at least "
+                         f"{MIN_UPLOAD_FARES} fares needed).")
     token = os.environ.get("GITHUB_TOKEN")
     if not token:
         print("No GITHUB_TOKEN in .env, so site.db was built but not uploaded.")

@@ -58,14 +58,14 @@ def run_child(cores, db):
     cap_this_process(cores)
     import sqlite3
     from datetime import date
-    from maximizer import MONTHS, last_day_of, plan_trips
+    from maximizer import MONTHS, SITE_PLAN_SECONDS, last_day_of, plan_trips
     from visited import TYPICAL_VISITED
     conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
     print(f"--- {cores} core ({db})", flush=True)
     for label, kwargs in REQUESTS:
         t = time.perf_counter()
         r = plan_trips(conn, TYPICAL_VISITED, start=date.today(), end=last_day_of(MONTHS[-1]),
-                       time_limit=8, **kwargs)  # the website's deadline
+                       time_limit=SITE_PLAN_SECONDS, **kwargs)  # the website's deadline
         n = sum(len(trip["countries"]) for trip in r["plan"])
         print(f"{label:<28} {time.perf_counter() - t:5.1f}s  {n} countries, €{r['spent']:.0f}, "
               f"{'optimal' if r['optimal'] else 'best found'}, {r['candidates']} candidates",

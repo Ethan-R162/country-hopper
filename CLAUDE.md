@@ -38,7 +38,7 @@ Personal notes live in a git-ignored local file (not in the public repo): @CLAUD
 - Never fetch data for a new home without a dry-run and my OK. The chosen home's countries always count as visited.
 - Train/bus legs from ground_links.csv are labelled "estimated train/bus price" and have no booking link. Every multi-country trip shows the separate-tickets risk warning.
 - In a plan, each new country counts once, however many trips could reach it.
-- Keep plans under 10 seconds on a slow CPU (site deadline 8 s, SOLVER_WORKERS=1 on Render); check with slow_cpu_check.py. Keep `python -m pytest` under 30 seconds.
+- Keep plans under 10 seconds on a slow CPU (site deadline SITE_PLAN_SECONDS = 6.5 s, SOLVER_WORKERS=1 on Render); check with slow_cpu_check.py. Keep `python -m pytest` under 30 seconds.
 
 ## Files
 - `fetch_data.py` — pulls reference data and cached fares into `data.db`
