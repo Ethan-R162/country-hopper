@@ -54,6 +54,9 @@ def build(path=SITE_DB):
                 SELECT origin FROM current_fares UNION SELECT destination FROM current_fares
                 UNION SELECT origin_airport FROM current_fares
                 UNION SELECT destination_airport FROM current_fares);
+        CREATE TABLE country_points AS                -- for the map: dots on small countries
+            SELECT country_code, AVG(lat) AS lat, AVG(lon) AS lon FROM src.places
+            WHERE kind = 'city' AND lat IS NOT NULL GROUP BY country_code;
         CREATE INDEX fares_route ON current_fares (origin, destination, departure_at);
         CREATE INDEX fares_origin_airport ON current_fares (origin_airport);
         CREATE INDEX places_code ON places (code);

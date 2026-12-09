@@ -12,11 +12,13 @@ Local test with your own data:
     set SITE_MODE=1 & set SITE_DB_LOCAL=site.db & streamlit run app.py
 """
 
+import sqlite3
 from datetime import date, datetime, timedelta
 
 import streamlit as st
 
 import site_data
+from site_map import PLANNED_COLOR, VISITED_COLOR, world_map
 from fetch_data import MONTHS, USER_TZ, booking_link, price_label, upcoming_months
 from explore import cheapest_new_countries
 from maximizer import last_day_of, plan_trips
@@ -71,6 +73,20 @@ def cached_plan(visited, budget, start, end, min_nights, max_nights, blocked,
                         min_country_nights=min_country_nights)
     conn.close()
     return result
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def map_points(version):
+    """{country: (lat, lon)} for the map's dots, and {city: (lat, lon)} to zoom on a plan."""
+    conn = db()
+    try:
+        countries = {c: (lat, lon) for c, lat, lon in conn.execute("SELECT * FROM country_points")}
+        cities = {c: (lat, lon) for c, lat, lon in conn.execute(
+            "SELECT code, lat, lon FROM places WHERE lat IS NOT NULL")}
+    except sqlite3.OperationalError:  # an older site.db without coordinates: map without dots/zoom
+        countries, cities = {}, {}
+    conn.close()
+    return countries, cities
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -154,6 +170,24 @@ def leg_line(i, leg, n_legs):
     icon = "🛫" if i == 0 else "🛬" if i == n_legs - 1 else "✈️"
     return (f"{icon} {euros(leg['price'])} · {place(leg['from'])} → {place(leg['to'])} · "
             f"{day_text(leg['dep'])} · *{leg['label']}*")
+
+
+def show_map(visited_codes, plan):
+    """Visited countries in grey, this plan's new countries in teal."""
+    country_points, city_points = map_points(version)
+    planned = {s["country"] for t in plan for s in t["stops"]}
+    points = dict(country_points)
+    for t in plan:  # zoom on the actual cities (country averages are off for e.g. France)
+        for s in t["stops"]:
+            if s["city"] in city_points:
+                points[s["country"]] = city_points[s["city"]]
+    whole = st.toggle("Show the whole world", key="whole_world")
+    fig = world_map(visited_codes, planned, countries, points, whole_world=whole)
+    st.plotly_chart(fig, use_container_width=True,
+                    config={"displayModeBar": False, "scrollZoom": False, "staticPlot": False})
+    st.markdown(f'<span style="color:{PLANNED_COLOR}">■</span> New countries in this plan &nbsp; '
+                f'<span style="color:{VISITED_COLOR}">■</span> Visited',
+                unsafe_allow_html=True)
 
 
 def trip_card(t):
@@ -287,6 +321,7 @@ with plan_tab:
             n_countries = sum(len(t["countries"]) for t in plan)
             st.success(f"**{n_countries} new countries** in {len(plan)} trips for about "
                        f"**{euros(result['spent'])}** of your {euros(budget)}")
+            show_map(set(args[0]), plan)
             for t in plan:
                 trip_card(t)
             st.caption(f"Remaining budget: about {euros(budget - result['spent'])}. "
