@@ -18,6 +18,7 @@ from datetime import date, datetime, timedelta
 import streamlit as st
 
 import site_data
+from site_ics import plan_to_ics
 from site_map import PLANNED_COLOR, VISITED_COLOR, world_map
 from fetch_data import MONTHS, USER_TZ, booking_link, price_label, upcoming_months
 from explore import cheapest_new_countries
@@ -322,6 +323,12 @@ with plan_tab:
             st.success(f"**{n_countries} new countries** in {len(plan)} trips for about "
                        f"**{euros(result['spent'])}** of your {euros(budget)}")
             show_map(set(args[0]), plan)
+            ics = plan_to_ics(plan, place, lambda c: countries.get(c, c), booking_link,
+                              "Separate tickets: if one flight or bus is late and you miss the "
+                              "next, nobody owes you a new ticket.")
+            st.download_button("📅 Add to calendar (.ics)", ics, file_name="country-hopper-plan.ics",
+                               mime="text/calendar", use_container_width=True,
+                               help="One event per trip, with the flights and booking links.")
             for t in plan:
                 trip_card(t)
             st.caption(f"Remaining budget: about {euros(budget - result['spent'])}. "

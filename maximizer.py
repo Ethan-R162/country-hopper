@@ -561,6 +561,7 @@ def main():
     p.add_argument("--no-fetch", action="store_true", help="use data already in data.db")
     p.add_argument("--dry-run", action="store_true", help="print planned API calls, make none")
     p.add_argument("--refresh", action="store_true", help="don't skip recently fetched routes")
+    p.add_argument("--ics", metavar="FILE", help="also save the plan as a calendar file (.ics)")
     args = p.parse_args()
 
     conn = sqlite3.connect(DB_PATH)
@@ -615,6 +616,15 @@ def main():
                 watch_route(conn, leg["from"], leg["to"], "maximizer")
         if len(c["legs"]) > 2:
             print("    Separate tickets: if one flight is late, the next airline owes you nothing.")
+    if args.ics:
+        from site_ics import plan_to_ics
+        names = dict(conn.execute("SELECT code, name FROM places"))
+        country_names = dict(conn.execute("SELECT code, name FROM countries"))
+        with open(args.ics, "w", encoding="utf-8", newline="") as f:
+            f.write(plan_to_ics(plan, lambda c: names.get(c, c), lambda c: country_names.get(c, c),
+                                booking_link, "Separate tickets: if one flight is late, the next "
+                                              "airline owes you nothing."))
+        print(f"Saved the plan to {args.ics} (one calendar event per trip).")
     conn.commit()
     conn.close()
     print(f"\nRemaining budget: about €{args.budget - spent:.0f}")
