@@ -14,9 +14,11 @@ Local test with your own data:
 
 import sqlite3
 from datetime import date, datetime, timedelta
+from urllib.parse import urlencode
 
 import streamlit as st
 
+import share
 import site_data
 from site_ics import plan_to_ics
 from site_map import PLANNED_COLOR, VISITED_COLOR, world_map
@@ -244,12 +246,28 @@ st.caption("Prices are estimates: *cached estimates* can be days old, and even *
            f"change quickly. Always check the price before you book. {updated_text(info)}")
 
 codes = sorted(countries, key=lambda c: countries[c])
+data_end = last_day_of(MONTHS[-1])
+tomorrow = date.today() + timedelta(days=1)
+
+# A shared link (?v=...&b=...): fill in the form from it, once per visit.
+if "url_loaded" not in st.session_state:
+    st.session_state["url_loaded"] = True
+    from_url = share.decode(st.query_params.to_dict(), set(countries) - AVOID, tomorrow, data_end)
+    for key in ("visited", "budget", "window", "nights", "per_trip", "min_country",
+                "depart_days", "return_days", "never_days"):
+        if key in from_url:
+            st.session_state[key] = from_url[key]
+    for i, period in enumerate(from_url.get("blocked", [])):
+        st.session_state[f"blocked{i}"] = period
+    st.session_state["auto_plan"] = from_url["go"]
+
+st.session_state.setdefault("visited", [c for c in sorted(TYPICAL_VISITED) if c in countries])
 visited = st.multiselect(
     "Countries you've already visited",
     options=[c for c in codes if c not in AVOID],
-    default=[c for c in sorted(TYPICAL_VISITED) if c in countries],
     format_func=lambda c: f"{flag(c)} {countries[c]}",
     placeholder="Type to search…",
+    key="visited",
 )
 visited_key = tuple(sorted(set(visited) | TYPICAL_VISITED))  # home countries always count
 
@@ -260,18 +278,19 @@ plan_tab, cheapest_tab, stopover_tab = st.tabs(["🗺️ Plan trips", "💸 Chea
 with plan_tab:
     st.markdown("Pick a budget and dates, and we'll choose the trips from home that "
                 "add the **most new countries**, including trips through 2 or 3 countries.")
-    data_end = last_day_of(MONTHS[-1])
-    tomorrow = date.today() + timedelta(days=1)
+    for key, default in (("budget", 1500), ("window", (tomorrow, data_end)), ("nights", (2, 8)),
+                         ("per_trip", 3), ("min_country", 1)):
+        st.session_state.setdefault(key, default)
     budget = st.number_input("Total budget in € (flights + stay)", min_value=100, max_value=20000,
-                             value=1500, step=100)
-    window = st.date_input("When can you travel?", value=(tomorrow, data_end),
-                           min_value=tomorrow, max_value=data_end, format="DD/MM/YYYY")
-    nights = st.slider("Nights per trip (in total)", min_value=1, max_value=14, value=(2, 8))
+                             step=100, key="budget")
+    window = st.date_input("When can you travel?", min_value=tomorrow, max_value=data_end,
+                           format="DD/MM/YYYY", key="window")
+    nights = st.slider("Nights per trip (in total)", min_value=1, max_value=14, key="nights")
     per_trip = st.segmented_control(
-        "Countries per trip", [1, 2, 3], default=3, key="per_trip",
+        "Countries per trip", [1, 2, 3], key="per_trip",
         format_func=lambda n: "1 (round trips)" if n == 1 else f"Up to {n}")
     min_country_nights = st.number_input(
-        "Nights in each country, at least", min_value=1, max_value=7, value=1,
+        "Nights in each country, at least", min_value=1, max_value=7, key="min_country",
         disabled=(per_trip or 3) == 1,
         help="For trips through several countries: the shortest stay in each one.")
 
@@ -291,12 +310,14 @@ with plan_tab:
     with st.expander("Dates you can't travel (optional)"):
         blocked = []
         for i in range(3):
-            r = st.date_input(f"Busy period {i + 1}", value=(), min_value=tomorrow,
+            st.session_state.setdefault(f"blocked{i}", ())
+            r = st.date_input(f"Busy period {i + 1}", min_value=tomorrow,
                               max_value=data_end, format="DD/MM/YYYY", key=f"blocked{i}")
             if isinstance(r, (tuple, list)) and len(r) == 2:
                 blocked.append((r[0], r[1]))
 
-    if st.button("Plan my trips", type="primary", use_container_width=True):
+    clicked = st.button("Plan my trips", type="primary", use_container_width=True)
+    if clicked or st.session_state.pop("auto_plan", False):  # a shared link plans straight away
         if not (isinstance(window, (tuple, list)) and len(window) == 2):
             st.warning("Pick both a start and an end date.")
         else:
@@ -305,6 +326,15 @@ with plan_tab:
                 visited_key, float(budget), window[0], window[1], nights[0], nights[1],
                 tuple(blocked), day_numbers("depart_days"), day_numbers("return_days"),
                 day_numbers("never_days"), per_trip or 3, int(min_country_nights))
+            # Put the inputs in the address bar, so the plan can be bookmarked or shared.
+            params = share.encode({
+                "visited": visited, "budget": budget, "window": window, "nights": nights,
+                "per_trip": per_trip or 3, "min_country": int(min_country_nights),
+                "depart_days": st.session_state["depart_days"],
+                "return_days": st.session_state["return_days"],
+                "never_days": st.session_state["never_days"], "blocked": blocked})
+            st.query_params.from_dict(params)
+            st.session_state["share_url"] = st.context.url.split("?")[0] + "?" + urlencode(params, safe=",")
 
     if "plan_args" in st.session_state:
         args = st.session_state["plan_args"]
@@ -329,6 +359,11 @@ with plan_tab:
             st.download_button("📅 Add to calendar (.ics)", ics, file_name="country-hopper-plan.ics",
                                mime="text/calendar", use_container_width=True,
                                help="One event per trip, with the flights and booking links.")
+            if st.session_state.get("share_url"):
+                with st.expander("🔗 Share or bookmark this plan"):
+                    st.code(st.session_state["share_url"], language=None, wrap_lines=True)
+                    st.caption("The link holds your choices, not the prices: opened later, it "
+                               "plans again with the latest flight data.")
             for t in plan:
                 trip_card(t)
             st.caption(f"Remaining budget: about {euros(budget - result['spent'])}. "

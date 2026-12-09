@@ -1,0 +1,39 @@
+"""Shareable plan links: inputs -> URL -> inputs, and broken or hostile links are cleaned up."""
+
+from datetime import date
+
+from share import decode, encode
+
+FIRST, LAST = date(2027, 1, 1), date(2027, 5, 31)
+COUNTRIES = {"DK", "SE", "FR", "DE", "XK"}
+
+
+def test_round_trip():
+    state = {"visited": ["DK", "SE", "XK"], "budget": 1500, "window": (date(2027, 1, 10), date(2027, 4, 30)),
+             "nights": (2, 8), "per_trip": 3, "min_country": 1, "depart_days": ["Thu", "Fri", "Sat"],
+             "return_days": ["Sun", "Mon"], "never_days": [],
+             "blocked": [(date(2027, 3, 15), date(2027, 3, 22))]}
+    back = decode(encode(state), COUNTRIES, FIRST, LAST)
+    assert back.pop("go") is True
+    assert back.pop("blocked") == state.pop("blocked")
+    state.pop("never_days")  # empty lists aren't put in the link
+    assert back == {**state, "return_days": ["Mon", "Sun"]}  # days come back in week order
+
+
+def test_bad_values_are_cleaned():
+    params = {"v": "fr,ZZ,ru", "b": "999999", "d": "2026-01-01_2030-01-01", "n": "9-0",
+              "c": "7", "mc": "0", "dep": "thursday,funday", "busy": "2027-02-01_2027-02-03,2031-01-01_2031-01-02"}
+    s = decode(params, COUNTRIES, FIRST, LAST)
+    assert s["visited"] == ["FR"]                      # unknown and avoided codes dropped
+    assert s["budget"] == 20000                        # clamped
+    assert s["window"] == (FIRST, LAST)                # kept inside the data
+    assert s["nights"] == (1, 9)
+    assert s["per_trip"] == 3 and s["min_country"] == 1
+    assert s["depart_days"] == ["Thu"]
+    assert s["blocked"] == [(date(2027, 2, 1), date(2027, 2, 3))]
+    assert s["go"] is False
+
+
+def test_broken_link_keeps_what_was_valid():
+    s = decode({"b": "800", "d": "not-a-date"}, COUNTRIES, FIRST, LAST)
+    assert s["budget"] == 800 and "window" not in s
