@@ -71,3 +71,10 @@ def test_no_data_for_home_gives_no_candidates():
     r = m.plan_trips(conn, {"NL"}, 2000, MON - timedelta(days=1), MON + timedelta(days=30),
                      countries_per_trip=1, time_limit=5, origins=("AMS",))
     assert r["candidates"] == 0 and r["plan"] == []
+
+
+def test_stockholm_offered_once_it_has_fares():
+    conn = berlin_db()
+    conn.execute("INSERT INTO current_fares (origin, origin_airport, destination, destination_airport, "
+                 "departure_at, price) VALUES ('STO', 'ARN', 'AAA', 'AAA', ?, 30)", (day(1).isoformat(),))
+    assert [h.key for h in site_homes(conn)] == ["CPH", "STO"]

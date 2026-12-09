@@ -3,9 +3,9 @@
 Each home is a key (used in --home and in the website's URL), a name, its airports and the
 countries it's in (those always count as visited for someone living there).
 
-Only CPH (Copenhagen + Malmö) has its data fetched: ready=True. The others work in code but
-have NO full data yet (a few of their fares come in as city-to-city links, which isn't
-enough), and nothing fetches them until you run, e.g.,
+CPH (Copenhagen + Malmö) and STO (Stockholm, since Dec 2026) are fetched daily: ready=True.
+The others work in code but have NO full data yet (a few of their fares come in as
+city-to-city links, which isn't enough), and nothing fetches them until you run, e.g.,
     python fetch_data.py --home BER --dry-run      (see the calls first)
     python fetch_data.py --home BER
     python maximizer.py --home BER --budget 3000 --ignore-visited --dry-run
@@ -27,7 +27,7 @@ class Home:
 
 HOMES = {
     "CPH": Home("CPH", "Copenhagen / Malmö", ("CPH", "MMX"), frozenset({"DK", "SE"}), ready=True),
-    "STO": Home("STO", "Stockholm", ("ARN", "NYO"), frozenset({"SE"})),
+    "STO": Home("STO", "Stockholm", ("ARN", "NYO"), frozenset({"SE"}), ready=True),
     "BER": Home("BER", "Berlin", ("BER",), frozenset({"DE"})),
     "AMS": Home("AMS", "Amsterdam", ("AMS",), frozenset({"NL"})),
 }

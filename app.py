@@ -38,7 +38,8 @@ st.set_page_config(page_title="Country Hopper", page_icon="✈️", layout="cent
 st.markdown("<style>.block-container {padding-top: 2rem;} "
             "[data-testid='stHeaderActionElements'] {display: none;}</style>", unsafe_allow_html=True)
 
-HOME_NAMES = {"CPH": "Copenhagen", "MMX": "Malmö", "MMA": "Malmö"}
+HOME_NAMES = {"CPH": "Copenhagen", "MMX": "Malmö", "MMA": "Malmö",
+              "ARN": "Stockholm Arlanda", "NYO": "Stockholm Skavsta"}
 
 SEPARATE_TICKETS = (
     "**These are two separate tickets.** If your first flight is late and you miss the second, "
@@ -139,6 +140,15 @@ def offered_homes(version):
 # ---------- Small helpers ----------
 
 DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+
+
+def home_changed():
+    """Switching home: if the visited list is still the old home's default, use the new one's.
+    A list the visitor edited is kept as it is."""
+    old, new = get_home(st.session_state.get("prev_home")), get_home(st.session_state["home"])
+    if sorted(st.session_state.get("visited", [])) == sorted(old.countries):
+        st.session_state["visited"] = sorted(new.countries)
+    st.session_state["prev_home"] = new.key
 
 
 def set_days(depart, back):
@@ -340,8 +350,9 @@ if st.session_state.get("home") not in home_keys:
     st.session_state["home"] = home_keys[0]
 home_key = st.selectbox("Flying from", home_keys, key="home",
                         format_func=lambda k: f"{get_home(k).name} ({', '.join(get_home(k).airports)})",
-                        help="More home airports can be added later.")
+                        on_change=home_changed, help="More home airports can be added later.")
 home = get_home(home_key)
+st.session_state["prev_home"] = home.key
 st.session_state.setdefault("visited", [c for c in sorted(home.countries) if c in countries])
 visited = st.multiselect(
     "Countries you've already visited",
