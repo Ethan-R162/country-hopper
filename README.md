@@ -38,6 +38,11 @@ Put your own countries in `my_visited.py` (git-ignored; copy the `VISITED = {...
 `explore.py`, `stopover_finder.py` and `maximizer.py` take `--ignore-visited`, which treats
 only DK and SE as visited, to show what a typical new user would see.
 
+`maximizer.py` also takes weekday rules (default: any day):
+`--depart-days thu,fri,sat` (days you can leave home), `--return-days sun,mon` (days you can fly
+home) and `--blocked-weekdays wed` (no trip may include that day, e.g. a weekly class).
+The website has the same choices, plus a "Weekends only" button.
+
 Every script that calls the API takes `--dry-run` (print the planned calls, make none)
 and `--refresh` (don't skip recently made calls; see "Running it every day"). `stopover_finder.py` and
 `maximizer.py` also take `--no-fetch` (use only what's already in `data.db`).

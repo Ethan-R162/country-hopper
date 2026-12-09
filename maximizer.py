@@ -10,6 +10,8 @@ How it works
      - trips can't overlap (plus a rest gap between them)
      - at most one trip per country (repeats don't add a new country)
      - skip blocked dates (exams, other plans)
+     - optional weekday rules: which days you leave home / fly home, and weekdays
+       you never travel (e.g. a class every Wednesday)
    Objective: as many new countries as possible; among equal counts, the cheapest plan.
 
 Examples
@@ -17,6 +19,8 @@ Examples
     python maximizer.py --budget 1500 --start 2027-02-01 --end 2027-05-31 --min-nights 2 --max-nights 3
     python maximizer.py --budget 3000 --blocked 2027-03-15:2027-03-22 2027-05-20:2027-06-05
     python maximizer.py --budget 1500 --ignore-visited --no-fetch   # a typical user's plan
+    python maximizer.py --budget 1500 --depart-days thu,fri,sat --return-days sun,mon
+    python maximizer.py --budget 1500 --blocked-weekdays wed
 """
 
 import argparse
@@ -36,6 +40,21 @@ from visited import is_new, visited_set
 
 DEFAULT_DAILY_EUR = 60  # used when a country isn't in costs.csv
 CANDIDATES_PER_COUNTRY = 40  # keeps the problem small without losing good options
+WEEKDAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]  # index = date.weekday()
+
+
+def touches_weekday(first_day, last_day, weekdays):
+    """True if any day from first_day to last_day (inclusive) falls on one of `weekdays`."""
+    if not weekdays:
+        return False
+    if (last_day - first_day).days >= 6:
+        return True  # a week or longer covers every weekday
+    day = first_day
+    while day <= last_day:
+        if day.weekday() in weekdays:
+            return True
+        day += timedelta(days=1)
+    return False
 
 
 def pick_cities(conn, max_countries, cities_per_country, visited):
@@ -135,6 +154,8 @@ def build_candidates(outbound, back, args, daily_costs, blocked, visited):
     Works in whole days, so Aviasales fares (with times) and ignav calendar prices
     (dates only) can be paired with each other.
     Nights = days between landing in X and flying home from X: land Fri, fly home Sun = 2.
+    Weekday rules (empty = any day): args.depart_days for the flight from home,
+    args.return_days for the flight home, args.blocked_weekdays for every day of the trip.
     """
     # Index return legs by the city they leave from, sorted by departure date.
     returns = defaultdict(list)
@@ -153,6 +174,8 @@ def build_candidates(outbound, back, args, daily_costs, blocked, visited):
         out_day, arrive_day = leg_dates(dep, dur)
         if out_day < start:
             continue
+        if args.depart_days and out_day.weekday() not in args.depart_days:
+            continue
 
         # Return flights leaving min_nights..max_nights days after we land.
         lst = returns[city]
@@ -164,8 +187,12 @@ def build_candidates(outbound, back, args, daily_costs, blocked, visited):
             nights = (ret_day - arrive_day).days
             if ret_arrive_day > end:
                 continue
+            if args.return_days and ret_day.weekday() not in args.return_days:
+                continue
             first_day, last_day = out_day, ret_arrive_day
             if any(first_day <= b_end and last_day >= b_start for b_start, b_end in blocked):
+                continue
+            if touches_weekday(first_day, last_day, args.blocked_weekdays):
                 continue
 
             daily = daily_costs.get(country, DEFAULT_DAILY_EUR)
@@ -242,23 +269,34 @@ def last_day_of(month):
 
 
 def plan_trips(conn, visited, budget, start, end, min_nights=2, max_nights=4, gap_days=3,
-               blocked=(), max_flight_hours=12, max_trips=0, time_limit=30):
+               blocked=(), max_flight_hours=12, max_trips=0, time_limit=30,
+               depart_days=(), return_days=(), blocked_weekdays=()):
     """The maximizer's core: read fares, build round trips, choose the best set.
 
     Only READS the database (no API calls), so the website can use it too.
     Returns a dict: plan (list of trips, by date), spent, optimal (True if proven best),
     candidates, countries (with any round trip), defaulted (countries using the
-    default daily cost).
+    default daily cost), weekday_rules_block (True if trips exist but the weekday
+    rules rule them all out).
+    Weekdays are numbers, Monday = 0 (as date.weekday()); empty = any day.
     """
     settings = SimpleNamespace(budget=budget, start=start, end=end, min_nights=min_nights,
                                max_nights=max_nights, gap_days=gap_days, max_trips=max_trips,
-                               time_limit=time_limit)
+                               time_limit=time_limit, depart_days=set(depart_days),
+                               return_days=set(return_days), blocked_weekdays=set(blocked_weekdays))
     outbound, back = load_legs(conn, max_flight_hours * 60)
     daily_costs = load_daily_costs()
     candidates = build_candidates(outbound, back, settings, daily_costs, list(blocked), visited)
     countries = {c["country"] for c in candidates}
     result = {"plan": [], "spent": 0, "optimal": False, "candidates": len(candidates),
-              "countries": len(countries), "defaulted": sorted(countries - set(daily_costs))}
+              "countries": len(countries), "defaulted": sorted(countries - set(daily_costs)),
+              "weekday_rules_block": False}
+    if not candidates and (depart_days or return_days or blocked_weekdays):
+        # Would there be trips without the weekday rules? Then the rules are the reason.
+        no_rules = SimpleNamespace(**{**vars(settings), "depart_days": set(),
+                                      "return_days": set(), "blocked_weekdays": set()})
+        result["weekday_rules_block"] = bool(
+            build_candidates(outbound, back, no_rules, daily_costs, list(blocked), visited))
     if candidates:
         plan, status = optimize(candidates, settings)
         result.update(plan=plan, spent=sum(c["total"] for c in plan),
@@ -268,6 +306,17 @@ def plan_trips(conn, visited, budget, start, end, min_nights=2, max_nights=4, ga
 
 def parse_date(s):
     return date.fromisoformat(s)
+
+
+def parse_weekdays(text):
+    """'thu,fri,sat' -> {3, 4, 5}."""
+    days = set()
+    for name in text.split(","):
+        name = name.strip().lower()[:3]
+        if name not in WEEKDAYS:
+            raise argparse.ArgumentTypeError(f"unknown weekday {name!r}, use mon,tue,...,sun")
+        days.add(WEEKDAYS.index(name))
+    return days
 
 
 def parse_blocked(items):
@@ -289,6 +338,12 @@ def main():
     p.add_argument("--gap-days", type=int, default=3, help="rest days between trips")
     p.add_argument("--max-trips", type=int, default=0, help="0 = no limit")
     p.add_argument("--blocked", nargs="*", help="date ranges to avoid, e.g. 2027-03-15:2027-03-22")
+    p.add_argument("--depart-days", type=parse_weekdays, default=set(),
+                   help="weekdays you can leave home, e.g. thu,fri,sat (default: any day)")
+    p.add_argument("--return-days", type=parse_weekdays, default=set(),
+                   help="weekdays you can fly home, e.g. sun,mon (default: any day)")
+    p.add_argument("--blocked-weekdays", type=parse_weekdays, default=set(),
+                   help="weekdays you can't be away, e.g. wed (default: none)")
     p.add_argument("--time-limit", type=float, default=30, help="solver seconds")
     p.add_argument("--max-flight-hours", type=float, default=12,
                    help="drop flights longer than this, connections included")
@@ -309,13 +364,17 @@ def main():
             return
     result = plan_trips(conn, visited_set(args.ignore_visited), args.budget, args.start, args.end,
                         args.min_nights, args.max_nights, args.gap_days, parse_blocked(args.blocked),
-                        args.max_flight_hours, args.max_trips, args.time_limit)
+                        args.max_flight_hours, args.max_trips, args.time_limit,
+                        args.depart_days, args.return_days, args.blocked_weekdays)
     conn.close()
 
     print(f"{result['candidates']} candidate trips covering {result['countries']} new countries")
     if result["defaulted"]:
         print(f"No row in costs.csv, so used the €{DEFAULT_DAILY_EUR}/day default for: "
               f"{', '.join(result['defaulted'])}")
+    if result["weekday_rules_block"]:
+        print("No trips fit your weekday rules. Allow more departure or return days.")
+        return
     if not result["candidates"]:
         print("No round trips found. Check that fetch_data.py pulled return fares (fares INTO CPH/MMX).")
         return

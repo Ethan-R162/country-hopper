@@ -59,10 +59,12 @@ def reference(version):
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
-def cached_plan(visited, budget, start, end, min_nights, max_nights, blocked, version):
+def cached_plan(visited, budget, start, end, min_nights, max_nights, blocked,
+                depart_days, return_days, blocked_weekdays, version):
     conn = db()
     result = plan_trips(conn, set(visited), budget, start, end, min_nights, max_nights,
-                        blocked=list(blocked), time_limit=10)
+                        blocked=list(blocked), time_limit=10, depart_days=depart_days,
+                        return_days=return_days, blocked_weekdays=blocked_weekdays)
     conn.close()
     return result
 
@@ -86,6 +88,20 @@ def stopover_destinations(version):
 
 
 # ---------- Small helpers ----------
+
+DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+
+
+def set_days(depart, back):
+    """The 'Weekends only' / 'Any day' buttons: fill in the day pills."""
+    st.session_state["depart_days"] = depart
+    st.session_state["return_days"] = back
+
+
+def day_numbers(key):
+    """Selected day pills -> sorted weekday numbers (Mon = 0), as a tuple for caching."""
+    return tuple(sorted(DAY_NAMES.index(d) for d in st.session_state.get(key) or []))
+
 
 def flag(code):
     """Two-letter country code -> flag emoji (shows letters where there's no flag)."""
@@ -157,56 +173,78 @@ with plan_tab:
                 "add the **most new countries**.")
     data_end = last_day_of(MONTHS[-1])
     tomorrow = date.today() + timedelta(days=1)
-    with st.form("plan"):
-        budget = st.number_input("Total budget in € (flights + stay)", min_value=100, max_value=20000,
-                                 value=1500, step=100)
-        window = st.date_input("When can you travel?", value=(tomorrow, data_end),
-                               min_value=tomorrow, max_value=data_end, format="DD/MM/YYYY")
-        nights = st.slider("Nights per trip", min_value=1, max_value=7, value=(2, 4))
-        with st.expander("Dates you can't travel (optional)"):
-            blocked = []
-            for i in range(3):
-                r = st.date_input(f"Busy period {i + 1}", value=(), min_value=tomorrow,
-                                  max_value=data_end, format="DD/MM/YYYY", key=f"blocked{i}")
-                if isinstance(r, (tuple, list)) and len(r) == 2:
-                    blocked.append((r[0], r[1]))
-        submitted = st.form_submit_button("Plan my trips", type="primary", use_container_width=True)
+    budget = st.number_input("Total budget in € (flights + stay)", min_value=100, max_value=20000,
+                             value=1500, step=100)
+    window = st.date_input("When can you travel?", value=(tomorrow, data_end),
+                           min_value=tomorrow, max_value=data_end, format="DD/MM/YYYY")
+    nights = st.slider("Nights per trip", min_value=1, max_value=7, value=(2, 4))
 
-    if submitted:
+    with st.expander("Which days? (optional)"):
+        for key in ("depart_days", "return_days", "never_days"):
+            st.session_state.setdefault(key, [])
+        b1, b2 = st.columns(2)
+        b1.button("Weekends only", on_click=set_days, args=(["Thu", "Fri", "Sat"], ["Sun", "Mon"]),
+                  use_container_width=True)
+        b2.button("Any day", on_click=set_days, args=([], []), use_container_width=True)
+        st.pills("Leave home on", DAY_NAMES, selection_mode="multi", key="depart_days")
+        st.pills("Fly home on", DAY_NAMES, selection_mode="multi", key="return_days")
+        st.pills("Never travel on", DAY_NAMES, selection_mode="multi", key="never_days",
+                 help="For example a weekly class: no trip will include that day.")
+        st.caption("Nothing selected means any day.")
+
+    with st.expander("Dates you can't travel (optional)"):
+        blocked = []
+        for i in range(3):
+            r = st.date_input(f"Busy period {i + 1}", value=(), min_value=tomorrow,
+                              max_value=data_end, format="DD/MM/YYYY", key=f"blocked{i}")
+            if isinstance(r, (tuple, list)) and len(r) == 2:
+                blocked.append((r[0], r[1]))
+
+    if st.button("Plan my trips", type="primary", use_container_width=True):
         if not (isinstance(window, (tuple, list)) and len(window) == 2):
             st.warning("Pick both a start and an end date.")
         else:
-            with st.spinner("Finding the best set of trips…"):
-                result = cached_plan(visited_key, float(budget), window[0], window[1],
-                                     nights[0], nights[1], tuple(blocked), version)
-            plan = result["plan"]
-            if not result["candidates"]:
-                st.info("No round trips found for those dates. Try a wider date range.")
-            elif not plan:
-                st.info("Nothing fits that budget. Try a bigger budget or more flexible dates.")
-            else:
-                st.success(f"**{len(plan)} new countries** for about **{euros(result['spent'])}** "
-                           f"of your {euros(budget)}")
-                for t in plan:
-                    with st.container(border=True):
-                        st.markdown(f"#### {flag(t['country'])} {countries.get(t['country'], t['country'])}"
-                                    f" · {place(t['city'])}")
-                        st.markdown(f"{t['first_day']:%a %d %b} → {t['last_day']:%a %d %b} · "
-                                    f"**{nights_text(t['nights'])}** · about **{euros(t['total'])}**")
-                        st.caption(f"Flights {euros(t['out_price'] + t['ret_price'])} + "
-                                   f"stay ≈ {euros(t['stay_cost'])} (rough daily budget)")
-                        st.markdown(
-                            f"🛫 {euros(t['out_price'])} · {place(t['home_out'])} → {place(t['city'])} · "
-                            f"*{t['out_label']}*  \n"
-                            f"🛬 {euros(t['ret_price'])} · {place(t['city'])} → {place(t['home_back'])} · "
-                            f"*{t['ret_label']}*")
-                        c1, c2 = st.columns(2)
-                        c1.link_button("Book outbound", booking_link(
-                            t["out_link"], t["home_out"], t["city"], str(t["out_dep"])), use_container_width=True)
-                        c2.link_button("Book return", booking_link(
-                            t["ret_link"], t["city"], t["home_back"], str(t["ret_dep"])), use_container_width=True)
-                st.caption(f"Remaining budget: about {euros(budget - result['spent'])}. "
-                           "Each trip is booked as two one-way tickets.")
+            # Remember what was asked, so the results stay while you edit the form.
+            st.session_state["plan_args"] = (
+                visited_key, float(budget), window[0], window[1], nights[0], nights[1],
+                tuple(blocked), day_numbers("depart_days"), day_numbers("return_days"),
+                day_numbers("never_days"))
+
+    if "plan_args" in st.session_state:
+        args = st.session_state["plan_args"]
+        budget = args[1]
+        with st.spinner("Finding the best set of trips…"):
+            result = cached_plan(*args, version)
+        plan = result["plan"]
+        if result["weekday_rules_block"]:
+            st.info("No trips fit your day choices. Try allowing more departure or return days.")
+        elif not result["candidates"]:
+            st.info("No round trips found for those dates. Try a wider date range.")
+        elif not plan:
+            st.info("Nothing fits that budget. Try a bigger budget or more flexible dates.")
+        else:
+            st.success(f"**{len(plan)} new countries** for about **{euros(result['spent'])}** "
+                       f"of your {euros(budget)}")
+            for t in plan:
+                with st.container(border=True):
+                    st.markdown(f"#### {flag(t['country'])} {countries.get(t['country'], t['country'])}"
+                                f" · {place(t['city'])}")
+                    st.markdown(f"{t['first_day']:%a %d %b} → {t['last_day']:%a %d %b} · "
+                                f"**{nights_text(t['nights'])}** · about **{euros(t['total'])}**")
+                    st.caption(f"Flights {euros(t['out_price'] + t['ret_price'])} + "
+                               f"stay ≈ {euros(t['stay_cost'])} (rough daily budget)")
+                    st.markdown(
+                        f"🛫 {euros(t['out_price'])} · {place(t['home_out'])} → {place(t['city'])} · "
+                        f"*{t['out_label']}*  \n"
+                        f"🛬 {euros(t['ret_price'])} · {place(t['city'])} → {place(t['home_back'])} · "
+                        f"*{t['ret_label']}*")
+                    c1, c2 = st.columns(2)
+                    c1.link_button("Book outbound", booking_link(
+                        t["out_link"], t["home_out"], t["city"], str(t["out_dep"])), use_container_width=True)
+                    c2.link_button("Book return", booking_link(
+                        t["ret_link"], t["city"], t["home_back"], str(t["ret_dep"])), use_container_width=True)
+            st.caption(f"Remaining budget: about {euros(budget - result['spent'])}. "
+                       "Each trip is booked as two one-way tickets.")
 
 # ---------- Tab 2: stopover finder ----------
 
