@@ -35,18 +35,28 @@ Personal notes live in a git-ignored local file (not in the public repo): @CLAUD
 - The repo is public: no personal details in tracked files (those go in CLAUDE.local.md / my_visited.py, both git-ignored).
 - A "country" = one ISO 3166-1 alpha-2 code (plus XK for Kosovo). Territories with their own code (FO, GL, GI, HK, PR, ...) count as separate from their sovereign state.
 - Never suggest countries in `AVOID` (visited.py; RU and BY by default). All scripts use `is_new()` from visited.py.
+- Train/bus legs from ground_links.csv are labelled "estimated train/bus price" and have no booking link. Every multi-country trip shows the separate-tickets risk warning.
+- In a plan, each new country counts once, however many trips could reach it.
+- Keep plans under 10 seconds on a slow CPU (site deadline 8 s, SOLVER_WORKERS=1 on Render); check with slow_cpu_check.py. Keep `python -m pytest` under 30 seconds.
 
 ## Files
 - `fetch_data.py` — pulls reference data and cached fares into `data.db`
 - `visited.py` — default visited (DK/SE), AVOID, is_new(); my real list is in git-ignored `my_visited.py`
-- `app.py` — Streamlit website (Render); reads only site.db via `site_data.py`
+- `app.py` — Streamlit website (Render), tabs Plan trips / Cheapest / Stopovers; reads only site.db via `site_data.py`
 - `export_site_db.py` — builds site.db from data.db, uploads it to GitHub Release `data-latest`
 - `explore.py` — cheapest new countries from home airports
 - `stopover_finder.py` — new countries to add as a stopover on the way to a destination
-- `maximizer.py` — set of trips that adds the most new countries within a budget (OR-Tools CP-SAT)
+- `maximizer.py` — set of trips (single- or multi-country) that adds the most new countries within a budget (OR-Tools CP-SAT, greedy fallback); weekday rules, --ics
+- `fetch_links.py` — city-to-city fares between destinations; --daily (hot pairs daily, rest weekly), --rank, --ignav-top N (dry-run first)
+- `ground_links.csv` — hand-edited train/bus links with estimated prices and a note (I review these)
 - `costs.csv` — rough daily cost per country in € (I adjust these by hand)
 - `compare_markets.py` — compares how many fares each Aviasales market returns
-- `daily_fetch.bat` — runs fetch_data.py daily via Windows Task Scheduler, logs to fetch.log
+- `daily_fetch.bat` — runs fetch_data.py and fetch_links.py --daily via Windows Task Scheduler, exports site.db, logs to fetch.log
+- `site_map.py` / `iso3.csv` — Plotly world map for the plan tab (XK → XKX)
+- `site_ics.py` — calendar (.ics) export of a plan
+- `share.py` — plan inputs in URL query params (shareable plans, no accounts)
+- `slow_cpu_check.py` — times plans on a throttled CPU (Windows job object)
+- `tests/` — pytest tests for the core logic (`python -m pytest`)
 - `ignav.py` — ignav client: live calendars into fares (source='ignav'), free-quota guard; IGNAV_DAILY off until billing
 - `fill_ignav.py` — fills ignav calendars for home <-> 25 destinations; --dry-run, --daily, --allow-paid
 - `ignav_test.py` — one-off test of ignav.com live prices (key: IGNAV_API_KEY in .env; results in git-ignored ignav_results/)

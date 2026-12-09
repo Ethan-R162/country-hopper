@@ -27,8 +27,10 @@ TRAVELPAYOUTS_TOKEN=your_token_here
 python fetch_data.py                   # builds data.db: places + cached fares out of and back into CPH/MMX
 python explore.py                      # cheapest countries you haven't visited
 python stopover_finder.py ATH          # new countries to add on the way to Athens
+python fetch_links.py                  # city-to-city fares between destinations (for multi-country trips)
 python maximizer.py --budget 3000      # the set of trips that adds the most new countries
 python compare_markets.py              # how many fares each market returns
+python -m pytest                       # run the tests (about 5 seconds, no API calls)
 ```
 
 Put your own countries in `my_visited.py` (git-ignored; copy the `VISITED = {...}` format from
@@ -56,6 +58,29 @@ fetched months), `--min-nights 2 --max-nights 4`,
 `--blocked 2027-03-15:2027-03-22` (dates to avoid), `--max-flight-hours 12`, `--max-countries 15`
 and `--cities-per-country 2` (how many routes to fetch calendars for). It prints which countries
 had no row in `costs.csv` and used the €60/day default.
+
+### Multi-country trips
+
+`maximizer.py --countries-per-trip 3` (default 3; 1 = round trips only) also builds trips like
+CPH → Budapest → Vienna → Bratislava → CPH. Each new country counts once in the plan, however
+many trips could reach it.
+
+- `--min-nights 2 --max-nights 8` limit the whole trip; `--min-country-nights 1` is the least
+  time in each country.
+- Legs between cities come from cached Aviasales fares (`fetch_links.py`) and from
+  `ground_links.csv`: neighbour pairs by train or bus, with a rough price labelled
+  "estimated train/bus price" and a note. **Edit that file by hand** (from_city, to_city, eur,
+  hours, note; city codes as in `places`); each row works in both directions.
+- A multi-country trip is only kept when it's cheaper than visiting those countries on
+  separate round trips. Every leg is a separate ticket, so each such trip shows a risk warning.
+- `--ics plan.ics` saves the plan as a calendar file (one event per trip, flights and booking
+  links in the description).
+
+`fetch_links.py` fetches route calendars between the 30 cheapest destination cities (each
+to its 6 nearest within 1,500 km, about 210 routes, 6 months). Options: `--dry-run`,
+`--daily` (the lighter daily refresh, see below), `--rank` (the city pairs that show up most in
+good plans) and `--ignav-top N` (live ignav calendars for the top N pairs, 2 months; always
+run it with `--dry-run` first).
 
 ## Running it every day
 
@@ -89,6 +114,11 @@ Run it now: `Start-ScheduledTask "Country Hopper fetch"`. Remove it:
 To refresh the route calendars as well, add `stopover_finder.py <city>` or
 `maximizer.py --budget 3000` to the same command: they follow the same skip rules.
 
+`daily_fetch.bat` also runs `fetch_links.py --daily` before exporting `site.db`. City pairs
+in `watched_routes` or in multi-country trips of the top plans are refreshed on the normal
+schedule; all other city-to-city routes once a week. That's about 450 Aviasales calls a day
+(about 10 minutes) instead of about 700.
+
 ## Files
 
 - `fetch_data.py`: fetches reference data and cached fares into `data.db`; shared fetch helpers
@@ -96,11 +126,18 @@ To refresh the route calendars as well, add `stopover_finder.py <city>` or
 - `costs.csv`: rough daily cost per country in € (edit to match how you travel)
 - `explore.py`: cheapest new countries from home
 - `stopover_finder.py`: new countries to add as a stopover on the way to a destination
-- `maximizer.py`: trips that add the most new countries within a budget (OR-Tools)
+- `maximizer.py`: trips (single- or multi-country) that add the most new countries within a budget (OR-Tools)
+- `fetch_links.py`: city-to-city fares between destinations; daily/weekly refresh; top-pair ranking
+- `ground_links.csv`: hand-edited train/bus links between neighbour cities (estimated prices)
 - `compare_markets.py`: compares how many fares each Aviasales market returns
-- `daily_fetch.bat`: runs `fetch_data.py` and logs to `fetch.log` (used by the scheduled task)
+- `daily_fetch.bat`: runs `fetch_data.py` and `fetch_links.py --daily`, exports `site.db`, logs to `fetch.log`
 - `app.py`: the website (Streamlit); reads only `site.db`
 - `site_data.py`: the website's data: downloads `site.db`, opens it read-only
+- `site_map.py`: the world map on the plan tab (Plotly); `iso3.csv` maps country codes for it (XK → XKX)
+- `site_ics.py`: builds the "Add to calendar" `.ics` file
+- `share.py`: puts the plan inputs in the URL and reads them back
+- `slow_cpu_check.py`: times a few plans on a throttled CPU (Windows), like a small server
+- `tests/`, `pytest.ini`: tests for the core logic (`python -m pytest`)
 - `export_site_db.py`: builds `site.db` from `data.db` and uploads it to the GitHub Release `data-latest`
 - `render.yaml`, `requirements-site.txt`, `.streamlit/config.toml`: website hosting and settings
 - `ignav.py`: ignav.com client: live cheapest-dates calendars (direct flights) into `fares`, with a free-quota guard
@@ -149,13 +186,25 @@ python stopover_finder.py ATH --ignav # also live calendars for hub -> ATH and h
 
 ## The website
 
-`app.py` is a Streamlit site with two tabs: "Plan my trips" (the maximizer) and
-"Stopover finder". It's hosted on Render (`render.yaml`).
+`app.py` is a Streamlit site with three tabs, hosted on Render (`render.yaml`):
+
+- **Plan trips** (the maximizer): visited countries, budget, dates, nights, countries per trip,
+  weekday pills with a "Weekends only" button, and busy dates. The result shows a map
+  (visited vs. planned countries), a short "why this trip" line per trip, an
+  "Add to calendar (.ics)" download and a share link. All inputs go in the URL, so a plan can
+  be bookmarked or shared (no accounts).
+- **Cheapest**: the cheapest new countries from CPH/MMX as cards, with price label, date and
+  booking link.
+- **Stopovers**: the stopover finder.
+
+A plan is cut off after 8 seconds (the best plan found so far is shown). On Render,
+`SOLVER_WORKERS=1` keeps the solver to one thread; `slow_cpu_check.py` checks that plans
+stay under 10 seconds on a slow CPU. The site warns when `site.db` is more than 3 days old.
 
 - **It never calls an API.** It only reads `site.db`, opened read-only, and runs with
   `SITE_MODE=1`, which makes every API function refuse to run. The server has no API keys.
 - **Data flow:** your computer fetches (`daily_fetch.bat`), then `export_site_db.py` builds
-  `site.db` (upcoming fares only, ~2 MB) and uploads it to the GitHub Release `data-latest`,
+  `site.db` (upcoming fares only, ~8 MB) and uploads it to the GitHub Release `data-latest`,
   replacing the old copy. The site downloads it and checks for a new copy every 6 hours.
   Uploading needs `GITHUB_TOKEN` in `.env` (fine-grained, this repo only, Contents: read and write).
 - **Stopover destinations** shown on the site: `POPULAR_DESTINATIONS` in `stopover_finder.py`.
@@ -172,9 +221,10 @@ streamlit run app.py
 
 ## Next steps
 
-The stopover finder and the country maximizer both work.
+The stopover finder, the maximizer (with multi-country trips) and the website all work.
 
-1. **Affiliate links.** Get a Travelpayouts project ID (needs a live site), then finish
+1. **Affiliate links.** Get a Travelpayouts project ID (the site is live now), then finish
    `partner_link()` in `fetch_data.py` (see its TODO).
-2. **The website.** Put the tools behind a simple web page (FastAPI + React
-   or Streamlit), hosted on Render.
+2. **ground_links.csv.** Check the rough train/bus prices and add routes.
+3. **ignav for top city pairs.** `python fetch_links.py --ignav-top 29 --dry-run`, then without
+   `--dry-run` if the numbers look right.
