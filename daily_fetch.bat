@@ -5,6 +5,8 @@ cd /d "%~dp0"
 set PYTHONIOENCODING=utf-8
 set FAILED=0
 echo ===== %date% %time% ===== >> fetch.log
+rem Weekly backup of data.db before anything changes it (backups/, keeps the last 4)
+".venv\Scripts\python.exe" backup_db.py >> fetch.log 2>&1
 ".venv\Scripts\python.exe" fetch_data.py >> fetch.log 2>&1
 if errorlevel 1 set FAILED=1
 echo exit code %errorlevel% >> fetch.log

@@ -98,3 +98,7 @@ Decisions made while building, newest queue last. Appended to after each task.
 - The hero example still shows Copenhagen's plan whatever the home (it's drawn before the home is chosen); Berlin's example is in site.db for later.
 ## Task 6: tests on GitHub
 - .github/workflows/tests.yml runs pytest on every push and pull request (ubuntu, Python 3.12, pip cache). No secrets: the tests need no keys or databases (checked in a clean clone without my_visited.py, .env or any .db: 96 passed). Read-only token permissions. Badge at the top of the README.
+## Task 7: maintenance
+- Pinned exact versions in requirements-site.txt (Render) and requirements.txt (local = site + python-dotenv + pytest). Every pin was checked to have a Python 3.12 Linux wheel, as on Render. OR-Tools differs: stable 9.15.6755 for Python < 3.15 (Render, CI), 10.0.0rc1 for the local Python 3.15 (no stable wheel there yet), via version markers. Pillow is now listed directly (share_card.py uses it).
+- pip-audit (in a separate throwaway venv, nothing added to the project): no known vulnerabilities, both for the pinned requirements and for everything installed in the local .venv.
+- backup_db.py: weekly copy of data.db into backups/ (git-ignored) with SQLite's backup API, keeps the last 4. daily_fetch.bat runs it first, before any fetch. First backup made today (17 MB).

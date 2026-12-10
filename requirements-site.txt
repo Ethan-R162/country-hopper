@@ -1,6 +1,10 @@
-# What the website needs on Render (the local scripts use requirements.txt)
-streamlit>=1.40
-ortools>=9.8
-tzdata>=2024.1
-requests>=2.31
-plotly>=5.20
+# What the website needs on Render (Python 3.12; the local scripts use requirements.txt).
+# Pinned to exact versions so a new release can't break the site without us noticing.
+# To upgrade: change a version here, run the tests (GitHub Actions does it on push), check the site.
+streamlit==1.68.0
+ortools==9.15.6755; python_version < "3.15"
+ortools==10.0.0rc1; python_version >= "3.15"   # no stable OR-Tools wheel for Python 3.15 yet
+plotly==7.2.0
+pillow==13.0.0      # the shareable map image (share_card.py)
+requests==2.34.2
+tzdata==2026.6

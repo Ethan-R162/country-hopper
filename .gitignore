@@ -11,3 +11,5 @@ screenshots/
 site.db
 fill_links.log
 daily_done.txt
+backups/
+*.db

@@ -1,6 +1,4 @@
-requests>=2.31
-python-dotenv>=1.0
-ortools>=9.8
-tzdata>=2024.1
-streamlit>=1.40
-pytest>=8.0  # tests only: python -m pytest
+# Local scripts and tests (fetching, planning, the daily run). Pinned; see requirements-site.txt.
+-r requirements-site.txt
+python-dotenv==1.2.4
+pytest==9.2.0       # tests only: python -m pytest
