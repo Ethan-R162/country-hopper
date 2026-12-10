@@ -174,7 +174,14 @@ schedule; all other city-to-city routes once a week. That's about 450 Aviasales 
 - `site_map.py`: the world map on the plan tab (Plotly); `iso3.csv` maps country codes for it (XK → XKX)
 - `site_ics.py`: builds the "Add to calendar" `.ics` file
 - `hostels.py`: "Find a hostel" links (Hostelworld city page, Booking.com with dates) per stop
-- `share.py`: puts the plan inputs in the URL and reads them back
+- `share.py`: puts the plan inputs in the URL and reads them back; saved-plan totals and `price_change()`
+- `brand.py`, `make_brand_assets.py`, `static/`: the name and texts in one place; favicon, app icon, link-preview image, Inter font
+- `site_style.py`: the website's CSS and HTML helpers (light and dark)
+- `patch_streamlit_head.py`: title, description, link-preview tags and favicon in Streamlit's page (Render build)
+- `trip_details.py`, `country_info.csv`: day-by-day itinerary; Schengen, currency and travel-advice links per country (with source and last-checked date; no visa rules)
+- `site_chart.py`: the "What does more budget buy?" chart
+- `quick_visited.py`: region shortcuts and pasted country names for the visited list
+- `docs/`: research and plans (accommodation data, Streamlit design note, email alerts plan)
 - `slow_cpu_check.py`: times a few plans on a throttled CPU (Windows), like a small server
 - `tests/`, `pytest.ini`: tests for the core logic (`python -m pytest`)
 - `export_site_db.py`: builds `site.db` from `data.db` and uploads it to the GitHub Release `data-latest`
@@ -228,13 +235,33 @@ python stopover_finder.py ATH --ignav # also live calendars for hub -> ATH and h
 `app.py` is a Streamlit site with three tabs, hosted on Render (`render.yaml`):
 
 - **Plan trips** (the maximizer): visited countries, budget, dates, nights, countries per trip,
-  weekday pills with a "Weekends only" button, and busy dates. The result shows a map
-  (visited vs. planned countries), a short "why this trip" line per trip, an
-  "Add to calendar (.ics)" download and a share link. All inputs go in the URL, so a plan can
-  be bookmarked or shared (no accounts).
-- **Cheapest**: the cheapest new countries from CPH/MMX as cards, with price label, date and
+  weekday pills with a "Weekends only" button, and busy dates. Visited countries can be added
+  by region or pasted as a list ("Add many at once", `quick_visited.py`). The result shows:
+  - the plan as stat boxes and a map (visited vs. planned countries);
+  - one card per trip with a "Trip details" expander: the day-by-day plan, train/bus notes,
+    booking and hostel links, and per country Schengen, currency and official travel-advice
+    links (`trip_details.py`, `country_info.csv`);
+  - "What does more budget buy?": new countries at ½× to 2× the budget, as quick estimates
+    (`site_chart.py`, `maximizer.budget_curve`);
+  - an "Add to calendar (.ics)" download that includes the day-by-day plan;
+  - a save/share link. All inputs go in the URL (no accounts). The save link also records
+    the plan's total, date and countries, so opening it later shows "Saved on 8 Dec at
+    €1,508 → now €1,451" and which countries changed. Nothing is stored on the server.
+- **Cheapest flights**: the cheapest new countries from home as cards, with price label, date and
   booking link.
 - **Stopovers**: the stopover finder.
+
+**Look and feel.**
+- `.streamlit/config.toml` holds the light and dark theme (teal accent; the visitor's device
+  picks) and the self-hosted Inter font (`static/fonts`, so there are no Google Fonts calls).
+- `site_style.py` has the CSS and HTML pieces (hero, stat boxes, trip headers, empty states).
+- The name, headline and descriptions live in `brand.py`. After changing them, run
+  `python make_brand_assets.py` to redraw the favicon and link-preview image in `static/`.
+- Render's build runs `patch_streamlit_head.py`, which puts the title, description,
+  link-preview (Open Graph) tags and favicon into Streamlit's page.
+- The hero's example ("€1,500 → 16 new countries") is worked out by `export_site_db.py` and
+  stored in `site.db`.
+- `docs/streamlit_design_note.md` covers what Streamlit can't do and when to move off it.
 
 A plan is cut off after 6.5 seconds (`SITE_PLAN_SECONDS`); on a slow server, building trips
 stops adding 2nd/3rd countries after 60% of that (`BUILD_SHARE`, cheapest trips first), and

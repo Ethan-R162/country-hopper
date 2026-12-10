@@ -34,6 +34,7 @@ Personal notes live in a git-ignored local file (not in the public repo): @CLAUD
 - The website must never call an API: it reads site.db read-only and runs with SITE_MODE=1. The server holds no API keys.
 - The repo is public: no personal details in tracked files (those go in CLAUDE.local.md / my_visited.py, both git-ignored).
 - A "country" = one ISO 3166-1 alpha-2 code (plus XK for Kosovo). Territories with their own code (FO, GL, GI, HK, PR, ...) count as separate from their sovereign state.
+- Visa and entry rules are never stated as facts; country info has a source URL and a "last checked" date, and travellers are told to check official sources for their passport.
 - Never suggest countries in `AVOID` (visited.py; RU and BY by default). All scripts use `is_new()` from visited.py.
 - Never fetch data for a new home without a dry-run and my OK. The chosen home's countries always count as visited.
 - Train/bus legs from ground_links.csv are labelled "estimated train/bus price" and have no booking link. Every multi-country trip shows the separate-tickets risk warning.
@@ -58,7 +59,14 @@ Personal notes live in a git-ignored local file (not in the public repo): @CLAUD
 - `site_map.py` / `iso3.csv` — Plotly world map for the plan tab (XK → XKX)
 - `site_ics.py` — calendar (.ics) export of a plan
 - `hostels.py` — hostel_link() (Hostelworld city page, Booking.com with dates; TODO(affiliate)) and stays(trip)
-- `share.py` — plan inputs in URL query params (shareable plans, no accounts)
+- `share.py` — plan inputs in URL query params (shareable plans, no accounts); save links add st/sd/sc (total, date, countries) for "Saved on … → now …"
+- `brand.py` — the name, headline, tagline, description (the name isn't final: change it here only); `make_brand_assets.py` redraws static/ images
+- `site_style.py` — website CSS/HTML helpers, light + dark; theme and Inter font in .streamlit/config.toml
+- `patch_streamlit_head.py` — title/description/og tags/favicon in Streamlit's index.html (Render buildCommand)
+- `trip_details.py` / `country_info.csv` — day-by-day itinerary; Schengen, currency, gov.uk advice link per country with source URL + last_checked. Never state visa/entry rules: link to official sources
+- `site_chart.py` — "What does more budget buy?" (maximizer.budget_curve: greedy estimates from the built trips, no extra solver time)
+- `quick_visited.py` — region shortcuts and pasted country names for the visited list
+- `docs/` — accommodation data research, Streamlit design note, email alerts plan (not built; waiting for my OK)
 - `slow_cpu_check.py` — times plans on a throttled CPU (Windows job object)
 - `tests/` — pytest tests for the core logic (`python -m pytest`)
 - `ignav.py` — ignav client: live calendars into fares (source='ignav'), free-quota guard; IGNAV_DAILY off until billing
