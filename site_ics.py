@@ -7,6 +7,8 @@ their labels) and booking links go in the description.
 import hashlib
 from datetime import datetime, timedelta, timezone
 
+from trip_details import ENTRY_NOTICE, GROUND_EXPLAINER, itinerary_lines
+
 CRLF = "\r\n"
 
 
@@ -56,6 +58,10 @@ def plan_to_ics(plan, place, country_name, booking_link, warning, stay_links=Non
             else:
                 desc.append(f"Flight €{leg['price']:.0f}, {route}, {when}, {leg['label']}.")
                 desc.append("Book: " + booking_link(leg["link"], leg["from"], leg["to"], str(leg["dep"])))
+        desc += ["", "Day by day:"] + itinerary_lines(trip, place)
+        if any(leg["kind"] == "ground" for leg in trip["legs"]):
+            desc.append(GROUND_EXPLAINER)
+        desc.append(ENTRY_NOTICE)
         if stay_links:
             desc.append("")
             for city, check_in, check_out, hostelworld, booking in stay_links(trip):

@@ -48,6 +48,7 @@ def css(theme="light"):
 .ch-note {{font-size: .82rem; color: {c['faint']}; margin: .7rem 0 1rem; line-height: 1.5;}}
 .ch-section {{font-size: 1.2rem; font-weight: 700; letter-spacing: -.01em; margin: 1.4rem 0 .4rem;
   color: {c['text']};}}
+.ch-section.small {{font-size: .95rem; margin: 1rem 0 .35rem;}}
 .ch-summary {{display: flex; flex-wrap: wrap; gap: .6rem; margin: .3rem 0 .8rem;}}
 .ch-stat {{flex: 1 1 28%; min-width: 96px; border: 1px solid {c['border']}; border-radius: .75rem;
   padding: .7rem .85rem; background: {c['card']};}}
@@ -136,5 +137,5 @@ def empty_state(icon, title, text):
             f'<div>{e(text)}</div></div>')
 
 
-def section(title):
-    return f'<div class="ch-section">{e(title)}</div>'
+def section(title, small=False):
+    return f'<div class="ch-section{" small" if small else ""}">{e(title)}</div>'

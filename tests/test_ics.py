@@ -6,13 +6,17 @@ from site_ics import escape, plan_to_ics
 
 
 def trip(first, last):
+    mid = first + (last - first) / 2
     leg = {"kind": "flight", "from": "CPH", "to": "AAA", "dep": first.isoformat(), "price": 20,
-           "link": None, "label": "cached estimate"}
-    ground = {"kind": "ground", "from": "AAA", "to": "BBB", "dep": first.isoformat(), "price": 15,
-              "label": "estimated train/bus price", "note": "Bus, rough estimate; check the times"}
+           "link": None, "label": "cached estimate", "dep_day": first, "arr_day": first}
+    ground = {"kind": "ground", "from": "AAA", "to": "BBB", "dep": mid.isoformat(), "price": 15,
+              "label": "estimated train/bus price", "note": "Bus, rough estimate; check the times",
+              "dep_day": mid, "arr_day": mid}
+    home = {"kind": "flight", "from": "BBB", "to": "CPH", "dep": last.isoformat(), "price": 0,
+            "link": None, "label": "cached estimate", "dep_day": last, "arr_day": last}
     return {"stops": [{"city": "AAA", "country": "XA", "nights": 1},
                       {"city": "BBB", "country": "XB", "nights": 1}],
-            "legs": [leg, ground], "first_day": first, "last_day": last, "nights": 2,
+            "legs": [leg, ground, home], "first_day": first, "last_day": last, "nights": 2,
             "total": 155.5, "flight_cost": 20, "ground_cost": 15, "stay_cost": 120.5}
 
 

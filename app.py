@@ -22,6 +22,7 @@ import streamlit as st
 import brand
 import share
 import site_style as ui
+import trip_details
 import site_data
 from site_about import ABOUT_TEXT, contact_line
 from hostels import hostel_link, stays
@@ -301,25 +302,66 @@ def trip_card(t):
         parts.append(f"stay ≈ {euros(t['stay_cost'])} (rough daily budget)")
         st.caption(" + ".join(parts))
         html_block(f'<div class="ch-why">{ui.e(why_text(t))}</div>')
-        for leg in legs:
-            if leg["kind"] == "ground" and leg.get("note"):
-                st.caption(f"🚆 {place(leg['from'])} → {place(leg['to'])}: {leg['note']}")
         if multi:
             st.warning("**Separate tickets.** If one flight or bus is late and you miss the next, "
                        "nobody owes you a new ticket. Leave time between legs.", icon="⚠️")
-        with st.expander("Book flights and find a hostel"):
-            flights = [leg for leg in legs if leg["kind"] == "flight"]
-            names = (["Book outbound", "Book return"] if len(flights) == 2 and not multi
-                     else [f"Book flight {i + 1}" for i in range(len(flights))])
-            cols = st.columns(len(flights))
-            for col, name, leg in zip(cols, names, flights):
-                col.link_button(name, booking_link(leg["link"], leg["from"], leg["to"], str(leg["dep"])),
-                                use_container_width=True)
-            for city, check_in, check_out, hostelworld, booking in stay_links(t):
-                st.link_button(f"🛏️ Find a hostel in {city}", hostelworld, use_container_width=True)
-                st.caption(f"{check_in:%a %d %b} → {check_out:%a %d %b} · pick these dates on "
-                           f"Hostelworld · or [search Booking.com with the dates]({booking})")
-            st.caption("Stay costs in the plan are rough daily budgets, not hostel prices.")
+        with st.expander("Trip details: day by day, booking and hostels"):
+            trip_details_view(t)
+
+
+@st.cache_data
+def country_info():
+    return trip_details.load_country_info()
+
+
+def trip_details_view(t):
+    """Inside a trip card: itinerary, booking, train/bus notes, hostels, country info."""
+    legs, multi = t["legs"], len(t["stops"]) > 1
+    html_block(ui.section("Day by day", small=True))
+    st.markdown(chr(10).join(f"- {line}" for line in trip_details.itinerary_lines(t, place)))
+    st.caption("Flight times show when we know them; most cached prices only give the day. "
+               + " · ".join(f"{place(c)}: {nights_text(n)}" for c, n in trip_details.nights_per_city(t)))
+
+    ground = [leg for leg in legs if leg["kind"] == "ground"]
+    if ground:
+        html_block(ui.section("Train and bus", small=True))
+        st.caption(trip_details.GROUND_EXPLAINER)
+        for leg in ground:
+            st.markdown(f"- **{place(leg['from'])} → {place(leg['to'])}**: {leg.get('note') or ''}")
+
+    html_block(ui.section("Book", small=True))
+    flights = [leg for leg in legs if leg["kind"] == "flight"]
+    names = (["Book outbound", "Book return"] if len(flights) == 2 and not multi
+             else [f"Book flight {i + 1}" for i in range(len(flights))])
+    cols = st.columns(len(flights))
+    for col, name, leg in zip(cols, names, flights):
+        col.link_button(name, booking_link(leg["link"], leg["from"], leg["to"], str(leg["dep"])),
+                        use_container_width=True)
+    for city, check_in, check_out, hostelworld, booking in stay_links(t):
+        st.link_button(f"🛏️ Find a hostel in {city}", hostelworld, use_container_width=True)
+        st.caption(f"{check_in:%a %d %b} → {check_out:%a %d %b} · pick these dates on "
+                   f"Hostelworld · or [search Booking.com with the dates]({booking})")
+    st.caption("Stay costs in the plan are rough daily budgets, not hostel prices.")
+
+    html_block(ui.section("Countries on this trip", small=True))
+    info = country_info()
+    for code in t["countries"]:
+        facts = trip_details.country_facts(code, info)
+        name = f"{flag(code)} **{countries.get(code, code)}**"
+        if not facts:
+            st.markdown(f"{name}: no country info yet.")
+            continue
+        schengen = "in the Schengen area" if facts["schengen"] else "not in the Schengen area"
+        advice = (f" · [UK travel advice]({facts['advice_url']})" if facts["advice_url"] else "")
+        st.markdown(f"{name}: {schengen} · currency {facts['currency']}{advice}"
+                    + ("  " + chr(10) + facts["note"] if facts["note"] else ""))
+    st.info(trip_details.ENTRY_NOTICE + " Official sources: "
+            + " · ".join(f"[{label}]({url})" for label, url in trip_details.OFFICIAL_LINKS)
+            + ". The UK advice pages are written for British passports but also cover safety "
+              "and local laws.", icon="🛂")
+    checked = max((info[c]["last_checked"] for c in t["countries"] if c in info), default=None)
+    if checked:
+        st.caption(f"Schengen and currency last checked {checked} against the EU and ECB websites.")
 
 
 def stay_links(trip):
