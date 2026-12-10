@@ -126,7 +126,13 @@ keeps the data fresh. `fetch_data.py` is safe to run as often as you like:
 - `--dry-run` shows what a run would fetch; `--refresh` refetches everything.
 
 `daily_fetch.bat` runs the fetch steps and appends their output (with a timestamp) to
-`fetch.log`, which is git-ignored. It exits with 1 if any step failed.
+`fetch.log`, which is git-ignored. It exits with 1 if any step failed. It also:
+
+- first makes a **weekly backup** of `data.db` (`backup_db.py`: a consistent copy in the
+  git-ignored `backups/`, keeping the last 4; restore by copying one over `data.db`);
+- last appends a **one-line health check** (`data_health.py --summary`): coverage per home,
+  stale calendars, price outliers, failed steps/calls, empty answers and whether the upload
+  worked. `python data_health.py` prints the full report (per home and month).
 The scheduled task runs it through `daily_task.py` with `pythonw.exe`, so **no window
 appears**. `daily_task.py`:
 
@@ -161,7 +167,7 @@ schedule; all other city-to-city routes once a week. That's about 450 Aviasales 
 
 - `fetch_data.py`: fetches reference data and cached fares into `data.db`; shared fetch helpers
 - `visited.py`: visited countries (default DK/SE), AVOID list, `is_new()`; `my_visited.py` (git-ignored) overrides it
-- `homes.py`: home airports (`--home`; CPH is the default; CPH and STO have data)
+- `homes.py`: home airports (`--home`; CPH is the default; CPH, STO and BER have data)
 - `costs.csv`: rough daily cost per country in € (edit to match how you travel)
 - `explore.py`: cheapest new countries from home
 - `stopover_finder.py`: new countries to add as a stopover on the way to a destination
@@ -172,6 +178,12 @@ schedule; all other city-to-city routes once a week. That's about 450 Aviasales 
 - `daily_fetch.bat`: runs `fetch_data.py` and `fetch_links.py --daily`, exports `site.db`, logs to `fetch.log`
 - `daily_task.py`, `register_daily_task.ps1`: the hidden scheduled run (wakes the PC, retries) and its setup
 - `app.py`: the website (Streamlit); reads only `site.db`
+- `run_site.py`: starts the website and warms it up in the background (Render's start command)
+- `site_queries.py`, `site_plan_view.py`, `site_format.py`: the website's cached data reads, plan results and text helpers
+- `share_card.py`, `make_world.py`, `data/world.json`, `fonts/`: the shareable map image (Pillow, Natural Earth outlines, Inter TTF)
+- `country_stats.py`, `country_regions.csv`: the country counter (250 codes: ISO 3166-1 + XK; regions from UN M49)
+- `data_health.py`: coverage, stale data, outliers, failed calls and upload check (full report or `--summary`)
+- `backup_db.py`: weekly rotating backups of `data.db` in `backups/` (keeps 4)
 - `site_data.py`: the website's data: downloads `site.db`, opens it read-only
 - `site_map.py`: the world map on the plan tab (Plotly); `iso3.csv` maps country codes for it (XK → XKX)
 - `site_ics.py`: builds the "Add to calendar" `.ics` file
@@ -183,11 +195,11 @@ schedule; all other city-to-city routes once a week. That's about 450 Aviasales 
 - `trip_details.py`, `country_info.csv`: day-by-day itinerary; Schengen, currency and travel-advice links per country (with source and last-checked date; no visa rules)
 - `site_chart.py`: the "What does more budget buy?" chart
 - `quick_visited.py`: region shortcuts and pasted country names for the visited list
-- `docs/`: research and plans (accommodation data, Streamlit design note, email alerts plan)
+- `docs/`: research and plans (accommodation data, Streamlit design note, email alerts plan) and `decisions.md`, the log of decisions made while building
 - `slow_cpu_check.py`: times a few plans on a throttled CPU (Windows), like a small server
-- `tests/`, `pytest.ini`: tests for the core logic (`python -m pytest`)
+- `tests/`, `pytest.ini`: tests for the core logic (`python -m pytest`); `.github/workflows/tests.yml` runs them on every push
 - `export_site_db.py`: builds `site.db` from `data.db` and uploads it to the GitHub Release `data-latest`
-- `render.yaml`, `requirements-site.txt`, `.streamlit/config.toml`: website hosting and settings
+- `render.yaml`, `requirements-site.txt`, `.streamlit/config.toml`: website hosting and settings (versions pinned; `requirements.txt` adds the local-only packages)
 - `ignav.py`: ignav.com client: live cheapest-dates calendars (direct flights) into `fares`, with a free-quota guard
 - `fill_ignav.py`: fills ignav calendars for home <-> 25 destinations (`--dry-run`, `--daily`, `--allow-paid`)
 - `ignav_test.py`: one-off test of the ignav.com live-price API (max 30 calls; needs `IGNAV_API_KEY` in `.env`; saves responses to the git-ignored `ignav_results/`)
@@ -246,6 +258,13 @@ python stopover_finder.py ATH --ignav # also live calendars for hub -> ATH and h
   - "What does more budget buy?": new countries at ½× to 2× the budget, as quick estimates
     (`site_chart.py`, `maximizer.budget_curve`);
   - an "Add to calendar (.ics)" download that includes the day-by-day plan;
+  - "Make an image of my map to share": a 1080×1350 PNG card of visited and planned countries
+    with the counts and the site's name, drawn on the server with Pillow (`share_card.py`,
+    outlines from Natural Earth in `data/world.json`, rebuilt with `make_world.py`; Inter TTF in
+    `fonts/`), made on request and never stored;
+  - the country counter: "You've visited 2 of the 250 countries we count (<1%)" under the
+    visited list, and "This plan adds 16 → 18 of 250" with a bar per UN M49 region
+    (`country_stats.py`, `country_regions.csv`);
   - a save/share link. All inputs go in the URL (no accounts). The save link also records
     the plan's total, date and countries, so opening it later shows "Saved on 8 Dec at
     €1,508 → now €1,451" and which countries changed. Nothing is stored on the server.
@@ -265,8 +284,19 @@ python stopover_finder.py ATH --ignav # also live calendars for hub -> ATH and h
   stored in `site.db`.
 - `docs/streamlit_design_note.md` covers what Streamlit can't do and when to move off it.
 
+**Code layout.** `app.py` is the page (form, tabs, About). `site_queries.py` has the cached
+reads of `site.db`, `site_plan_view.py` the plan results (trip cards, details, map, counter,
+share image, budget chart, save link) and `site_format.py` small text helpers.
+
+**Fast first visit.** Render starts the site with `python run_site.py` (not `streamlit run`):
+it starts Streamlit and, in the background, imports OR-Tools, downloads `site.db`, reads the
+flights for every home and draws one map, so the first visitor after a deploy doesn't wait
+for that (about 22 s → 14 s at 0.1 core). The flights are kept once per `site.db` in
+`site_data.legs_for()`, shared by all visitors.
+
 A plan is cut off after 6.5 seconds (`SITE_PLAN_SECONDS`); on a slow server, building trips
-stops adding 2nd/3rd countries after 60% of that (`BUILD_SHARE`, cheapest trips first), and
+stops adding 2nd/3rd countries after 60% of that (`BUILD_SHARE`, cheapest trips first; the
+solver then gets whatever time is left, at least 0.3 s), and
 the site keeps the loaded flights in memory between visitors (the best plan found so far is shown). On Render,
 `SOLVER_WORKERS=1` keeps the solver to one thread; `slow_cpu_check.py` checks that plans
 stay under 10 seconds on a slow CPU. The site warns when `site.db` is more than 3 days old.
@@ -279,14 +309,15 @@ city page, where you pick the dates: Hostelworld only takes dates with its own n
 which we don't have. Stay costs in plans are rough daily budgets, not hostel prices.
 
 At the bottom, a collapsible **About** section (text in `site_about.py`) explains how it works
-and where prices come from, and has the affiliate disclosure and a privacy note. The contact
+and where prices come from, has a data coverage line (countries per home, months, last
+update; worked out from `site.db`), the affiliate disclosure and a privacy note. The contact
 line reads the `SITE_CONTACT` environment variable (set it in the Render dashboard, so your
 email isn't in the public repo); without it, it says "Contact details coming soon."
 
 - **It never calls an API.** It only reads `site.db`, opened read-only, and runs with
   `SITE_MODE=1`, which makes every API function refuse to run. The server has no API keys.
 - **Data flow:** your computer fetches (`daily_fetch.bat`), then `export_site_db.py` builds
-  `site.db` (upcoming fares only, ~8 MB) and uploads it to the GitHub Release `data-latest`,
+  `site.db` (upcoming fares only, ~11 MB) and uploads it to the GitHub Release `data-latest`,
   replacing the old copy. The site downloads it and checks for a new copy every 6 hours.
   Uploading needs `GITHUB_TOKEN` in `.env` (fine-grained, this repo only, Contents: read and write).
 - **Stopover destinations** shown on the site: `POPULAR_DESTINATIONS` in `stopover_finder.py`.
@@ -298,7 +329,7 @@ Run it locally:
 python export_site_db.py --no-upload
 set SITE_MODE=1
 set SITE_DB_LOCAL=site.db
-streamlit run app.py
+python run_site.py          # or: streamlit run app.py (no warm-up)
 ```
 
 ## Next steps

@@ -39,13 +39,19 @@ Personal notes live in a git-ignored local file (not in the public repo): @CLAUD
 - Never fetch data for a new home without a dry-run and my OK. The chosen home's countries always count as visited.
 - Train/bus legs from ground_links.csv are labelled "estimated train/bus price" and have no booking link. Every multi-country trip shows the separate-tickets risk warning.
 - In a plan, each new country counts once, however many trips could reach it.
+- Dependencies are pinned (requirements-site.txt, requirements.txt; OR-Tools by Python version). Upgrade on purpose and let CI pass.
 - Keep plans under 10 seconds on a slow CPU (site deadline SITE_PLAN_SECONDS = 6.5 s, trip building cut at BUILD_SHARE of it, SOLVER_WORKERS=1 on Render); check with slow_cpu_check.py. Keep `python -m pytest` under 30 seconds.
 
 ## Files
 - `fetch_data.py` — pulls reference data and cached fares into `data.db`
 - `visited.py` — default visited (DK/SE), AVOID, is_new(); my real list is in git-ignored `my_visited.py`
 - `homes.py` — home airports (CPH default; CPH, STO and BER ready and fetched daily; AMS in code, no data). --home KEY on the scripts; the site offers ready homes with fares
-- `app.py` — Streamlit website (Render), tabs Plan trips / Cheapest / Stopovers; reads only site.db via `site_data.py`; About section text in `site_about.py` (affiliate disclosure, privacy; contact from env SITE_CONTACT)
+- `app.py` — Streamlit website (Render), tabs Plan trips / Cheapest / Stopovers; reads only site.db via `site_data.py` (cached reads in `site_queries.py`, plan results in `site_plan_view.py` with a View object, never per-visitor module globals; text helpers in `site_format.py`); About section text in `site_about.py` (affiliate disclosure, privacy; contact from env SITE_CONTACT)
+- `run_site.py` — Render start command: starts Streamlit + background warm-up (imports, site.db, flights per home via site_data.legs_for, Plotly)
+- `share_card.py` — shareable 1080×1350 map PNG (Pillow; data/world.json from Natural Earth via make_world.py; fonts/Inter.ttf); made on request, never stored
+- `country_stats.py` / `country_regions.csv` — country counter: 250 codes (iso3.csv = ISO 3166-1 + XK), regions from UN M49 (+TW, XK by hand)
+- `data_health.py` — coverage per home/month, stale calendars, outliers (cheap/dear), failed steps, empty answers, upload; --summary line in fetch.log
+- `backup_db.py` — weekly data.db backup in backups/ (git-ignored, keeps 4), first step of daily_fetch.bat
 - `export_site_db.py` — builds site.db from data.db, uploads it to GitHub Release `data-latest`
 - `explore.py` — cheapest new countries from home airports
 - `stopover_finder.py` — new countries to add as a stopover on the way to a destination
@@ -66,9 +72,9 @@ Personal notes live in a git-ignored local file (not in the public repo): @CLAUD
 - `trip_details.py` / `country_info.csv` — day-by-day itinerary; Schengen, currency, gov.uk advice link per country with source URL + last_checked. Never state visa/entry rules: link to official sources
 - `site_chart.py` — "What does more budget buy?" (maximizer.budget_curve: greedy estimates from the built trips, no extra solver time)
 - `quick_visited.py` — region shortcuts and pasted country names for the visited list
-- `docs/` — accommodation data research, Streamlit design note, email alerts plan (not built; waiting for my OK)
+- `docs/` — accommodation data research, Streamlit design note, email alerts plan (not built; waiting for my OK); `decisions.md`: decision log, append to it after each task
 - `slow_cpu_check.py` — times plans on a throttled CPU (Windows job object)
-- `tests/` — pytest tests for the core logic (`python -m pytest`)
+- `tests/` — pytest tests for the core logic (`python -m pytest`); GitHub Actions runs them on every push (`.github/workflows/tests.yml`)
 - `ignav.py` — ignav client: live calendars into fares (source='ignav'), free-quota guard; IGNAV_DAILY off until billing
 - `fill_ignav.py` — fills ignav calendars for home <-> 25 destinations; --dry-run, --daily, --allow-paid
 - `ignav_test.py` — one-off test of ignav.com live prices (key: IGNAV_API_KEY in .env; results in git-ignored ignav_results/)
