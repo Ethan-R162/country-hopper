@@ -286,3 +286,22 @@ def test_plan_with_preloaded_legs_matches():
     b = m.plan_trips(conn, VISITED, 500, MON - timedelta(days=1), MON + timedelta(days=30),
                      countries_per_trip=1, time_limit=5, legs=legs)
     assert [t["countries"] for t in a["plan"]] == [t["countries"] for t in b["plan"]] == [["XA"]]
+
+
+def test_budget_curve_is_consistent():
+    def cand(countries, first, last, cost):
+        return {"countries": countries, "first_day": day(first), "last_day": day(last), "total": cost}
+    candidates = [cand(["XA"], 0, 2, 100), cand(["XB"], 5, 7, 150), cand(["XC"], 10, 12, 200),
+                  cand(["XD"], 15, 17, 400)]
+    plan = m.greedy_plan(candidates, settings(budget=300))           # XA + XB
+    curve = m.budget_curve(candidates, settings(budget=300), plan, [100, 450, 900])
+    assert [(b, n) for b, n, _ in curve] == [(100, 1), (450, 3), (900, 4)]
+    assert all(spent <= b for b, _, spent in curve)
+
+
+def test_greedy_plan_keeps_the_start_trips():
+    def cand(countries, first, cost):
+        return {"countries": countries, "first_day": day(first), "last_day": day(first + 2), "total": cost}
+    start = [cand(["XD"], 0, 90)]
+    plan = m.greedy_plan([cand(["XA"], 0, 10), cand(["XB"], 10, 20)], settings(budget=200), start)
+    assert [c["countries"] for c in plan] == [["XD"], ["XB"]]   # XA overlaps the start trip

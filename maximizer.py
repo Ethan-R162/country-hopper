@@ -392,11 +392,15 @@ def build_candidates(out, back, between, ground, args, daily_costs, blocked, vis
     return candidates
 
 
-def greedy_plan(candidates, args):
+def greedy_plan(candidates, args, start=()):
     """A quick plan without the solver: take trips cheapest-per-new-country first, skipping
     any that would go over budget, overlap a chosen trip (plus rest gap) or repeat a country.
-    Not always the best, but instant, so there's always a plan even on a slow server."""
-    plan, spent, used, busy = [], 0, set(), []
+    Not always the best, but instant, so there's always a plan even on a slow server.
+    start: trips already chosen (kept, and the rest is added around them)."""
+    plan = list(start)
+    spent = sum(c["total"] for c in plan)
+    used = {k for c in plan for k in c["countries"]}
+    busy = [(c["first_day"], c["last_day"]) for c in plan]
     gap = timedelta(days=args.gap_days)
     for c in sorted(candidates, key=lambda c: c["total"] / len(c["countries"])):
         if spent + c["total"] > args.budget or used & set(c["countries"]):
@@ -410,6 +414,29 @@ def greedy_plan(candidates, args):
         used |= set(c["countries"])
         busy.append((c["first_day"], c["last_day"]))
     return sorted(plan, key=lambda c: c["first_day"])
+
+
+def budget_curve(candidates, args, plan, budgets):
+    """'What does more budget buy?': [(budget, new countries, spent)] for other budgets, from
+    the trips already built (instant, no solver), so the website can show it on a slow server.
+
+    A bigger budget keeps the plan and adds trips with the extra money; a smaller one drops
+    the plan's worst-value trips until it fits, then fills the gap. These are quick estimates
+    (a full re-plan can find more), made consistent: more money never shows fewer countries.
+    """
+    points = []
+    for b in sorted(set(budgets)):
+        start = sorted(plan, key=lambda c: c["total"] / len(c["countries"]))
+        while start and sum(c["total"] for c in start) > b:
+            start.pop()  # the worst value per country is last
+        at_b = SimpleNamespace(**{**vars(args), "budget": b})
+        trips = better(greedy_plan(candidates, at_b, start), greedy_plan(candidates, at_b))
+        points.append([b, count_countries(trips), sum(c["total"] for c in trips)])
+    best = 0
+    for point in points:  # what fits a smaller budget also fits a bigger one
+        best = max(best, point[1])
+        point[1] = best
+    return [tuple(p) for p in points]
 
 
 def better(plan_a, plan_b):
@@ -481,7 +508,8 @@ def last_day_of(month):
 def plan_trips(conn, visited, budget, start, end, min_nights=2, max_nights=8, gap_days=3,
                blocked=(), max_flight_hours=12, max_trips=0, time_limit=30,
                depart_days=(), return_days=(), blocked_weekdays=(),
-               countries_per_trip=3, min_country_nights=1, origins=ORIGINS, legs=None):
+               countries_per_trip=3, min_country_nights=1, origins=ORIGINS, legs=None,
+               curve_budgets=()):
     """The maximizer's core: read fares, build trips, choose the best set.
 
     Only READS the database (no API calls), so the website can use it too.
@@ -494,6 +522,8 @@ def plan_trips(conn, visited, budget, start, end, min_nights=2, max_nights=8, ga
     website answers in time even on a slow server; the solver gets what's left.
     legs: (out, back, between) from load_legs(conn, max_flight_hours * 60, origins), if the
     caller keeps them between requests (the website does); None = read them now.
+    curve_budgets: other budgets for result["curve"] (see budget_curve); the plan's own
+    budget is always included.
     """
     started = time.monotonic()
     settings = SimpleNamespace(budget=budget, start=start, end=end, min_nights=min_nights,
@@ -552,6 +582,13 @@ def plan_trips(conn, visited, budget, start, end, min_nights=2, max_nights=8, ga
             trip["alone"] = {k: alone.get(k) for k in trip["countries"]}
         result.update(plan=plan, spent=sum(c["total"] for c in plan),
                       optimal=status == cp_model.OPTIMAL)
+        if curve_budgets:
+            curve = budget_curve(candidates, settings, plan, [b for b in curve_budgets if b != budget])
+            n = count_countries(plan)
+            # Never show a smaller budget beating the plan on screen (possible if the solver
+            # ran out of time on a slow server): the chart must agree with the plan.
+            curve = [(b, min(k, n) if b < budget else max(k, n), cost) for b, k, cost in curve]
+            result["curve"] = sorted(curve + [(budget, n, result["spent"])])
     return result
 
 

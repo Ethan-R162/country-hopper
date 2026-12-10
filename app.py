@@ -21,6 +21,7 @@ import streamlit as st
 
 import brand
 import share
+import site_chart
 import site_style as ui
 import trip_details
 import site_data
@@ -98,7 +99,8 @@ def cached_plan(visited, budget, start, end, min_nights, max_nights, blocked,
                         return_days=return_days, blocked_weekdays=blocked_weekdays,
                         countries_per_trip=countries_per_trip,
                         min_country_nights=min_country_nights, origins=origins,
-                        legs=cached_legs(origins, version))
+                        legs=cached_legs(origins, version),
+                        curve_budgets=site_chart.curve_budgets(budget))
     conn.close()
     return result
 
@@ -388,6 +390,30 @@ except Exception:  # e.g. a damaged or old site.db
 version = info.get("exported_at", "")
 
 
+def try_budget(b):
+    st.session_state["budget"] = b
+    st.session_state["auto_plan"] = True
+    st.session_state.pop("saved", None)
+
+
+def budget_section(curve, budget):
+    """'What does more budget buy?': a small chart and buttons to re-plan at another budget."""
+    html_block(ui.section("What does more budget buy?"))
+    line = site_chart.takeaway(curve, budget)
+    if line:
+        html_block(f'<div class="ch-meta"><b>{ui.e(line)}</b></div>')
+    st.plotly_chart(site_chart.budget_chart(curve, budget, dark=THEME == "dark"),
+                    use_container_width=True, config={"displayModeBar": False})
+    st.caption("Other budgets are quick estimates from the same trips (at least this many "
+               "countries): plan with that budget to see the full plan.")
+    bigger = [b for b, _, _ in curve if b > budget][:3]
+    if bigger:
+        cols = st.columns(len(bigger))
+        for col, b in zip(cols, bigger):
+            col.button(f"Plan with €{b:,}", key=f"try_{b}", on_click=try_budget, args=(b,),
+                       use_container_width=True)
+
+
 def saved_comparison(saved, spent, plan_countries):
     """'Saved on 8 Dec at €1,442 -> now €1,398' and what changed, for a saved plan link."""
     change = share.price_change(saved, spent, plan_countries)
@@ -570,6 +596,8 @@ with plan_tab:
                 trip_card(t)
             st.caption(f"Remaining budget: about {euros(budget - result['spent'])}. "
                        "Every flight is a separate one-way ticket.")
+            if result.get("curve"):
+                budget_section(result["curve"], int(budget))
 
 # ---------- Tab 2: cheapest new countries ----------
 
