@@ -28,7 +28,7 @@ class Home:
 HOMES = {
     "CPH": Home("CPH", "Copenhagen / Malmö", ("CPH", "MMX"), frozenset({"DK", "SE"}), ready=True),
     "STO": Home("STO", "Stockholm", ("ARN", "NYO"), frozenset({"SE"}), ready=True),
-    "BER": Home("BER", "Berlin", ("BER",), frozenset({"DE"})),
+    "BER": Home("BER", "Berlin", ("BER",), frozenset({"DE"}), ready=True),
     "AMS": Home("AMS", "Amsterdam", ("AMS",), frozenset({"NL"})),
 }
 DEFAULT_HOME = "CPH"

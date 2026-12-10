@@ -54,18 +54,21 @@ def cap_this_process(cores):
     k32.SetProcessAffinityMask(k32.GetCurrentProcess(), 1)
 
 
-def run_child(cores, db):
+def run_child(cores, db, home_key="CPH"):
     cap_this_process(cores)
     import sqlite3
     from datetime import date
     from maximizer import MONTHS, SITE_PLAN_SECONDS, last_day_of, plan_trips
     from site_chart import curve_budgets
+    from homes import get_home
     from visited import TYPICAL_VISITED
+    home = get_home(home_key)
+    visited = TYPICAL_VISITED if home_key == "CPH" else set(home.countries)
     conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
-    print(f"--- {cores} core ({db})", flush=True)
+    print(f"--- {cores} core ({db}, {home.name})", flush=True)
     for label, kwargs in REQUESTS:
         t = time.perf_counter()
-        r = plan_trips(conn, TYPICAL_VISITED, start=date.today(), end=last_day_of(MONTHS[-1]),
+        r = plan_trips(conn, visited, start=date.today(), origins=home.airports, end=last_day_of(MONTHS[-1]),
                        time_limit=SITE_PLAN_SECONDS,  # the website's deadline
                        curve_budgets=curve_budgets(kwargs["budget"]), **kwargs)
         n = sum(len(trip["countries"]) for trip in r["plan"])
@@ -78,14 +81,16 @@ def main():
     p = argparse.ArgumentParser(description="Time plan_trips() on a capped CPU.")
     p.add_argument("--cores", type=float, nargs="*", default=[0.1, 0.5])
     p.add_argument("--db", default="site.db")
+    p.add_argument("--home", default="CPH", help="home key from homes.py (default CPH)")
     p.add_argument("--child", type=float, help=argparse.SUPPRESS)
     args = p.parse_args()
     if args.child is not None:
-        run_child(args.child, args.db)
+        run_child(args.child, args.db, args.home)
         return
     env = {**os.environ, "SOLVER_WORKERS": os.environ.get("SOLVER_WORKERS", "1")}  # as on the website
     for cores in args.cores:
-        subprocess.run([sys.executable, __file__, "--child", str(cores), "--db", args.db], check=False,
+        subprocess.run([sys.executable, __file__, "--child", str(cores), "--db", args.db,
+                        "--home", args.home], check=False,
                        env=env)
 
 

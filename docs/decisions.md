@@ -89,3 +89,10 @@ Decisions made while building, newest queue last. Appended to after each task.
 - Failed calls: steps of the latest run with a non-zero exit code, Python tracebacks in its log, ignav calls without a 200 (last 7 days), and empty answers in the last 24 h (9% today). Upload: "Uploaded site.db" in the latest run's log.
 - First run today: CPH 6/6 months ok (up to 28 countries), STO 6/6 (up to 22), stale 0, 1 ignav call failed in the last 7 days, upload OK.
 - About section: a "Data coverage" line built from site.db: flights to N countries per home, the months covered, refresh schedule, last update, and that countries without flight data can't appear in plans.
+## Task 5: Berlin as a third home
+- Dry runs first: fetch_data --home BER = 12 calls; maximizer --home BER route calendars = 252 planned, 50 already fresh (Berlin is also a link city), 202 to make. Total 214 free Aviasales calls (cap was ~400). No ignav.
+- €1,500 plan for the default visitor (Germany visited): Berlin 15 new countries in 5 trips (€1,360), Copenhagen 16 in 6 (€1,430), Stockholm 15. The same gap as Stockholm, so ready=True. The site now offers Berlin and site.db was uploaded with it (29,043 fares, 11.4 MB).
+- Daily run: `fetch_data.py --home BER` added (12 calls; about 6 a day after today on the usual schedule, ~6-12 s) and the export works out a Berlin example too (~10-20 s). Today's run took 7.5 min (15:38:40 → 15:46:12); expected new length about 8 min.
+- Like Stockholm, Berlin's 252 route calendars aren't refreshed by the daily run (that would be ~140 calls a day); only routes used by top plans are. data_health.py will list them as stale from about 17 Dec.
+- slow_cpu_check.py takes --home. Berlin at 0.1 core: 3.5 / 7.7 / 7.7 / 6.5 s (under 10 s).
+- The hero example still shows Copenhagen's plan whatever the home (it's drawn before the home is chosen); Berlin's example is in site.db for later.

@@ -42,19 +42,19 @@ only the home countries (DK and SE) as visited, to show what a typical new user 
 
 ### Home airports
 
-`homes.py` lists the homes the tools can plan from: CPH (Copenhagen + Malmö, the default) and
-Stockholm (STO: ARN, NYO) have data and are on the website; Berlin (BER) and Amsterdam (AMS)
-work in code but have **no data fetched yet**. `fetch_data.py`, `explore.py`,
+`homes.py` lists the homes the tools can plan from: CPH (Copenhagen + Malmö, the default),
+Stockholm (STO: ARN, NYO) and Berlin (BER, since 9 Dec 2026) have data and are on the website;
+Amsterdam (AMS) works in code but has **no data fetched yet**. `fetch_data.py`, `explore.py`,
 `maximizer.py` and `stopover_finder.py` take `--home KEY`; the home's countries always count
 as visited. The website shows a "Flying from" choice with every home marked `ready=True`
-that has fares in `site.db` (today CPH and STO), and puts it in share links (`h=STO`).
+that has fares in `site.db` (today CPH, STO and BER), and puts it in share links (`h=STO`).
 
 Calls a new home would need (Aviasales, free; from dry-runs on 8 Dec 2026):
 
 | Home | `fetch_data.py --home X` | `maximizer.py --home X` route calendars | per stopover destination |
 |---|---|---|---|
 | STO (2 airports), **fetched 8 Dec 2026** | 24 | 252 (21 cities) | ~75 (not fetched) |
-| BER | 12 | ~260 once its fares are in (34 before) | ~50 |
+| BER, **fetched 9 Dec 2026** | 12 | 252 (21 cities; 202 made, 50 already fresh) | ~50 (not fetched) |
 | AMS | 12 | ~260 once its fares are in (12 before) | ~45 |
 | CPH, for comparison | 24 | 264 | |
 

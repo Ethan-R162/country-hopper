@@ -43,8 +43,12 @@ def test_visited_set_uses_home_countries():
 
 def test_site_offers_only_ready_homes_with_fares():
     conn = berlin_db()
-    # BER has fares, but isn't ready (not fetched daily): not offered
-    assert [h.key for h in site_homes(conn)] == ["CPH"]
+    # BER has fares and is ready (fetched daily since 9 Dec 2026): offered
+    assert [h.key for h in site_homes(conn)] == ["CPH", "BER"]
+    # AMS has a fare, but isn't ready (not fetched daily): not offered
+    conn.execute("INSERT INTO current_fares (origin, origin_airport, destination, destination_airport, "
+                 "departure_at, price) VALUES ('AMS', 'AMS', 'AAA', 'AAA', ?, 30)", (day(1).isoformat(),))
+    assert [h.key for h in site_homes(conn)] == ["CPH", "BER"]
     empty = fixture_db([])
     assert site_homes(empty) == []
 
@@ -77,4 +81,4 @@ def test_stockholm_offered_once_it_has_fares():
     conn = berlin_db()
     conn.execute("INSERT INTO current_fares (origin, origin_airport, destination, destination_airport, "
                  "departure_at, price) VALUES ('STO', 'ARN', 'AAA', 'AAA', ?, 30)", (day(1).isoformat(),))
-    assert [h.key for h in site_homes(conn)] == ["CPH", "STO"]
+    assert [h.key for h in site_homes(conn)] == ["CPH", "STO", "BER"]

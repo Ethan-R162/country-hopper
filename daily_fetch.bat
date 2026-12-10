@@ -12,6 +12,10 @@ rem Second home: Stockholm (ARN, NYO), see homes.py
 ".venv\Scripts\python.exe" fetch_data.py --home STO >> fetch.log 2>&1
 if errorlevel 1 set FAILED=1
 echo stockholm exit code %errorlevel% >> fetch.log
+rem Third home: Berlin (BER), added 9 Dec 2026
+".venv\Scripts\python.exe" fetch_data.py --home BER >> fetch.log 2>&1
+if errorlevel 1 set FAILED=1
+echo berlin exit code %errorlevel% >> fetch.log
 rem ignav live calendars for watched routes: does nothing while IGNAV_DAILY = False in ignav.py
 ".venv\Scripts\python.exe" fill_ignav.py --daily >> fetch.log 2>&1
 if errorlevel 1 set FAILED=1

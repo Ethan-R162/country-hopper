@@ -44,7 +44,7 @@ Personal notes live in a git-ignored local file (not in the public repo): @CLAUD
 ## Files
 - `fetch_data.py` — pulls reference data and cached fares into `data.db`
 - `visited.py` — default visited (DK/SE), AVOID, is_new(); my real list is in git-ignored `my_visited.py`
-- `homes.py` — home airports (CPH default; CPH and STO ready and fetched daily; BER/AMS in code, no data). --home KEY on the scripts; the site offers ready homes with fares
+- `homes.py` — home airports (CPH default; CPH, STO and BER ready and fetched daily; AMS in code, no data). --home KEY on the scripts; the site offers ready homes with fares
 - `app.py` — Streamlit website (Render), tabs Plan trips / Cheapest / Stopovers; reads only site.db via `site_data.py`; About section text in `site_about.py` (affiliate disclosure, privacy; contact from env SITE_CONTACT)
 - `export_site_db.py` — builds site.db from data.db, uploads it to GitHub Release `data-latest`
 - `explore.py` — cheapest new countries from home airports
