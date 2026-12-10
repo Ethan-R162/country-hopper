@@ -13,8 +13,7 @@ Local test with your own data:
 """
 
 import os
-import sqlite3
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from urllib.parse import urlencode
 
 import streamlit as st
@@ -23,34 +22,24 @@ import brand
 import country_stats
 import quick_visited
 import share
-import share_card
-import site_chart
-import site_style as ui
-import trip_details
 import site_data
+import site_style as ui
+from fetch_data import MONTHS, booking_link, price_label
+from homes import DEFAULT_HOME, get_home
+from maximizer import last_day_of
 from site_about import ABOUT_TEXT, contact_line, coverage_note
-from hostels import hostel_link, stays
+from site_format import DAY_NAMES, data_age_days, day_text, euros, flag, nights_text, updated_text
 from site_ics import plan_to_ics
-from site_map import PLANNED_COLOR, PLANNED_COLOR_DARK, VISITED_COLOR, world_map
-from fetch_data import MONTHS, USER_TZ, booking_link, price_label, upcoming_months
-from explore import cheapest_new_countries
-from maximizer import SITE_PLAN_SECONDS, last_day_of, plan_trips
-from stopover_finder import POPULAR_DESTINATIONS, find_options
-from homes import DEFAULT_HOME, get_home, site_homes
+from site_plan_view import (View, budget_section, count_section, html_block, save_link_section,
+                            saved_comparison, share_card_section, show_map, stay_links, trip_card)
+from site_queries import (cached_cheapest, cached_options, cached_plan, data_coverage, data_file,
+                          offered_homes, reference, stopover_destinations)
 from visited import AVOID
 
 st.set_page_config(page_title=brand.NAME, page_icon="static/favicon.png", layout="centered")
 # The visitor's theme (light or dark, from their device); our CSS follows it.
 THEME = getattr(getattr(st.context, "theme", None), "type", None) or "light"
 st.markdown(ui.css(THEME), unsafe_allow_html=True)
-
-
-def html_block(markup):
-    st.markdown(markup, unsafe_allow_html=True)
-
-
-HOME_NAMES = {"CPH": "Copenhagen", "MMX": "Malmö", "MMA": "Malmö",
-              "ARN": "Stockholm Arlanda", "NYO": "Stockholm Skavsta"}
 
 SEPARATE_TICKETS = (
     "**These are two separate tickets.** If your first flight is late and you miss the second, "
@@ -59,157 +48,7 @@ SEPARATE_TICKETS = (
 )
 
 
-# ---------- Data (cached) ----------
-
-@st.cache_resource(ttl=site_data.REFRESH_HOURS * 3600, show_spinner="Loading flight data…")
-def data_file():
-    """Path to site.db; re-checked for a newer copy every few hours."""
-    return str(site_data.db_path())
-
-
-def db():
-    """A fresh read-only connection per use (cheap, and safe with many visitors)."""
-    return site_data.connect(data_file())
-
-
-@st.cache_data(ttl=3600, show_spinner=False)
-def reference(version):
-    conn = db()
-    countries = dict(conn.execute("SELECT code, name FROM countries WHERE name IS NOT NULL"))
-    places = dict(conn.execute("SELECT code, name FROM places"))
-    info = site_data.meta(conn)
-    conn.close()
-    return countries, places, info
-
-
-def cached_legs(origins, version):
-    """Flights from site.db, read once per home and data file and shared by all visitors.
-    run_site.py usually reads them at server start, before the first visitor arrives."""
-    return site_data.legs_for(data_file(), origins)
-
-
-@st.cache_data(ttl=3600, show_spinner=False)
-def cached_plan(visited, budget, start, end, min_nights, max_nights, blocked,
-                depart_days, return_days, blocked_weekdays, countries_per_trip,
-                min_country_nights, origins, version):
-    conn = db()
-    result = plan_trips(conn, set(visited), budget, start, end, min_nights, max_nights,
-                        blocked=list(blocked), time_limit=SITE_PLAN_SECONDS, depart_days=depart_days,
-                        return_days=return_days, blocked_weekdays=blocked_weekdays,
-                        countries_per_trip=countries_per_trip,
-                        min_country_nights=min_country_nights, origins=origins,
-                        legs=cached_legs(origins, version),
-                        curve_budgets=site_chart.curve_budgets(budget))
-    conn.close()
-    return result
-
-
-@st.cache_data(ttl=3600, show_spinner=False, max_entries=50)
-def cached_card(visited, planned, budget, theme, version):
-    """The shareable map image (PNG bytes), made on request and never stored on disk."""
-    return share_card.make_card(set(visited), set(planned), map_points(version)[0], budget, theme)
-
-
-def count_section(visited_codes, plan_countries):
-    """"This plan adds 16 → 18 of 250 (7%)" and, folded away, the count per region."""
-    stats = country_stats.country_stats(visited_codes, plan_countries)
-    with st.expander(country_stats.plan_line(stats) or country_stats.headline(stats)):
-        planned_color = PLANNED_COLOR_DARK if THEME == "dark" else PLANNED_COLOR
-        html_block(ui.region_bars(stats["by_region"], VISITED_COLOR, planned_color))
-        st.caption(f"Grey: visited. Teal: new in this plan. We count {stats['total']} countries: "
-                   "every ISO country code plus Kosovo, so territories like the Faroe Islands or "
-                   "Gibraltar count on their own. Regions follow the UN's M49 standard.")
-
-
-def share_card_section(visited_codes, plan_countries, budget):
-    """A button that makes a PNG of the user's map, then shows it with a download button."""
-    key = (tuple(sorted(visited_codes)), tuple(sorted(set(plan_countries))), int(budget), THEME)
-    if st.button("🖼️ Make an image of my map to share", use_container_width=True,
-                 help="A picture of your visited and planned countries, ready to post."):
-        st.session_state["card"] = key
-    if st.session_state.get("card") == key:
-        with st.spinner("Drawing your map…"):
-            png = cached_card(*key, version)
-        st.image(png, width=360)  # full width on a phone, not huge on a laptop
-        st.download_button("⬇️ Download the image (PNG)", png, file_name="my-country-map.png",
-                           mime="image/png", use_container_width=True)
-        st.caption("Made just now for you and not saved anywhere.")
-
-
-@st.cache_data(ttl=3600, show_spinner=False)
-def map_points(version):
-    """{country: (lat, lon)} for the map's dots, and {city: (lat, lon)} to zoom on a plan."""
-    conn = db()
-    try:
-        countries = {c: (lat, lon) for c, lat, lon in conn.execute("SELECT * FROM country_points")}
-        cities = {c: (lat, lon) for c, lat, lon in conn.execute(
-            "SELECT code, lat, lon FROM places WHERE lat IS NOT NULL")}
-    except sqlite3.OperationalError:  # an older site.db without coordinates: map without dots/zoom
-        countries, cities = {}, {}
-    conn.close()
-    return countries, cities
-
-
-@st.cache_data(ttl=3600, show_spinner=False)
-def cached_cheapest(visited, origins, version):
-    conn = db()
-    rows = cheapest_new_countries(conn, set(visited), origins)
-    conn.close()
-    return rows
-
-
-@st.cache_data(ttl=3600, show_spinner=False)
-def cached_options(destination, visited, origins, version):
-    conn = db()
-    baseline, options = find_options(conn, destination, set(visited), upcoming_months(),
-                                     origins=origins)
-    conn.close()
-    return (tuple(baseline) if baseline else None), [dict(r) for r in options]
-
-
-@st.cache_data(ttl=3600, show_spinner=False)
-def stopover_destinations(origins, version):
-    """The popular destinations that actually have data (flights into them from a hub)."""
-    conn = db()
-    ph = ",".join("?" * len(origins))
-    have = {r[0] for r in conn.execute(
-        f"SELECT DISTINCT destination FROM current_fares WHERE origin_airport NOT IN ({ph})",
-        origins)}
-    conn.close()
-    return [d for d in POPULAR_DESTINATIONS if d in have]
-
-
-@st.cache_data(ttl=3600, show_spinner=False)
-def data_coverage(version):
-    """[(home name, countries with upcoming flights out)], (first month, last month)."""
-    conn = db()
-    rows = []
-    for home in site_homes(conn):
-        ph = ",".join("?" * len(home.airports))
-        n = conn.execute(f"""SELECT COUNT(DISTINCT p.country_code) FROM current_fares f
-                             JOIN places p ON p.code = f.destination
-                             WHERE f.origin_airport IN ({ph}) AND f.departure_at >= date('now')""",
-                         home.airports).fetchone()[0]
-        rows.append((home.name, n))
-    months = conn.execute("SELECT MIN(substr(departure_at, 1, 7)), MAX(substr(departure_at, 1, 7)) "
-                          "FROM current_fares WHERE departure_at >= date('now')").fetchone()
-    conn.close()
-    return rows, months
-
-
-@st.cache_data(ttl=3600, show_spinner=False)
-def offered_homes(version):
-    """Keys of the home airports the site offers: ready in homes.py and with fares in site.db."""
-    conn = db()
-    keys = [h.key for h in site_homes(conn)]
-    conn.close()
-    return keys or [DEFAULT_HOME]
-
-
-# ---------- Small helpers ----------
-
-DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
-
+# ---------- Form callbacks ----------
 
 def home_changed():
     """Switching home: if the visited list is still the old home's default, use the new one's.
@@ -253,200 +92,7 @@ def day_numbers(key):
     return tuple(sorted(DAY_NAMES.index(d) for d in st.session_state.get(key) or []))
 
 
-def flag(code):
-    """Two-letter country code -> flag emoji (shows letters where there's no flag)."""
-    if not code or len(code) != 2 or not code.isalpha():
-        return ""
-    return "".join(chr(0x1F1E6 + ord(c) - ord("A")) for c in code.upper())
-
-
-def nights_text(n):
-    n = int(n)
-    return f"{n} night" if n == 1 else f"{n} nights"
-
-
-def day_text(departure_at):
-    """'2027-01-12' or '2027-01-12T06:55:00+01:00' -> 'Tue 12 Jan' (plus time if known)."""
-    d = date.fromisoformat(departure_at[:10])
-    when = f"{d:%a %d %b}"
-    return when + (f" {departure_at[11:16]}" if len(departure_at) > 10 else "")
-
-
-def euros(x):
-    return f"€{x:,.0f}"
-
-
-def data_age_days(info):
-    """How many days old site.db is (None if unknown)."""
-    exported = info.get("exported_at")
-    if not exported:
-        return None
-    return (datetime.now(datetime.fromisoformat(exported).tzinfo)
-            - datetime.fromisoformat(exported)).total_seconds() / 86400
-
-
-def why_text(t):
-    """One line on why the planner picked this trip."""
-    name = lambda k: countries.get(k, k)
-    alone = t.get("alone") or {}
-    ks = t["countries"]
-    if len(ks) > 1:
-        missing = [k for k in ks if alone.get(k) is None]
-        if missing:
-            return (f"💡 {' and '.join(name(k) for k in missing)} "
-                    f"{'has' if len(missing) == 1 else 'have'} no round trip from home in our "
-                    "data for your dates: this route is the cheapest way to add "
-                    f"{'it' if len(missing) == 1 else 'them'}.")
-        saving = sum(alone[k] for k in ks) - t["total"]
-        return (f"💡 {len(ks)} countries in one go: about {euros(saving)} less than "
-                f"{len(ks)} separate round trips.")
-    k = ks[0]
-    if alone.get(k) is not None and t["total"] > alone[k] + 0.5:
-        return (f"💡 The cheapest {name(k)} trip ({euros(alone[k])}) clashes with another trip "
-                "in this plan, so this is the best date that fits.")
-    return f"💡 The cheapest round trip to {name(k)} that fits your dates."
-
-
-def updated_text(info):
-    exported = info.get("exported_at")
-    if not exported:
-        return ""
-    t = datetime.fromisoformat(exported).astimezone(USER_TZ)
-    return f"Flight data updated {t:%d %b, %H:%M} (Copenhagen time)."
-
-
-def leg_line(i, leg, n_legs):
-    """One line per leg: icon, price, route, day, price label."""
-    if leg["kind"] == "ground":
-        return (f"🚆 {euros(leg['price'])} · {place(leg['from'])} → {place(leg['to'])} · "
-                f"{day_text(leg['dep'])} · train/bus ≈ {leg['hours']:g} h · *{leg['label']}*")
-    icon = "🛫" if i == 0 else "🛬" if i == n_legs - 1 else "✈️"
-    return (f"{icon} {euros(leg['price'])} · {place(leg['from'])} → {place(leg['to'])} · "
-            f"{day_text(leg['dep'])} · *{leg['label']}*")
-
-
-def show_map(visited_codes, plan):
-    """Visited countries in grey, this plan's new countries in teal."""
-    country_points, city_points = map_points(version)
-    planned = {s["country"] for t in plan for s in t["stops"]}
-    points = dict(country_points)
-    for t in plan:  # zoom on the actual cities (country averages are off for e.g. France)
-        for s in t["stops"]:
-            if s["city"] in city_points:
-                points[s["country"]] = city_points[s["city"]]
-    whole = st.toggle("Show the whole world", key="whole_world")
-    dark = THEME == "dark"
-    fig = world_map(visited_codes, planned, countries, points, whole_world=whole, dark=dark)
-    st.plotly_chart(fig, use_container_width=True,
-                    config={"displayModeBar": False, "scrollZoom": False, "staticPlot": False})
-    planned_color = PLANNED_COLOR_DARK if dark else PLANNED_COLOR
-    html_block(f'<div class="ch-legend"><span class="sw" style="background:{planned_color}"></span>'
-               f'New countries in this plan &nbsp;&nbsp; <span class="sw" style="background:'
-               f'{VISITED_COLOR}"></span>Visited</div>')
-
-
-def leg_row(i, leg, n_legs):
-    """(icon, what, when, amount) for one leg in a trip card's list."""
-    route = f"{place(leg['from'])} → {place(leg['to'])}"
-    if leg["kind"] == "ground":
-        return ("🚆", route, f"{day_text(leg['dep'])} · train/bus ≈ {leg['hours']:g} h · {leg['label']}",
-                euros(leg["price"]))
-    icon = "🛫" if i == 0 else "🛬" if i == n_legs - 1 else "✈️"
-    return (icon, route, f"{day_text(leg['dep'])} · {leg['label']}", euros(leg["price"]))
-
-
-def trip_title(t):
-    return " + ".join(f"{flag(k)} {countries.get(k, k)}" for k in t["countries"])
-
-
-def trip_card(t):
-    """A trip: 1 country (round trip) or 2-3 countries (flights and train/bus between them)."""
-    stops, legs = t["stops"], t["legs"]
-    multi = len(stops) > 1
-    with st.container(border=True):
-        html_block(ui.trip_head(trip_title(t), euros(t["total"])))
-        cities = " → ".join(place(s["city"]) for s in stops)
-        html_block(f'<div class="ch-meta">{ui.e(cities)}<br>{t["first_day"]:%a %d %b} – '
-                   f'{t["last_day"]:%a %d %b} · {nights_text(t["nights"])}</div>')
-        html_block(ui.legs_list([leg_row(i, leg, len(legs)) for i, leg in enumerate(legs)]))
-        parts = [f"Flights {euros(t['flight_cost'])}"]
-        if t["ground_cost"]:
-            parts.append(f"train/bus ≈ {euros(t['ground_cost'])}")
-        parts.append(f"stay ≈ {euros(t['stay_cost'])} (rough daily budget)")
-        st.caption(" + ".join(parts))
-        html_block(f'<div class="ch-why">{ui.e(why_text(t))}</div>')
-        if multi:
-            st.warning("**Separate tickets.** If one flight or bus is late and you miss the next, "
-                       "nobody owes you a new ticket. Leave time between legs.", icon="⚠️")
-        with st.expander("Trip details: day by day, booking and hostels"):
-            trip_details_view(t)
-
-
-@st.cache_data
-def country_info():
-    return trip_details.load_country_info()
-
-
-def trip_details_view(t):
-    """Inside a trip card: itinerary, booking, train/bus notes, hostels, country info."""
-    legs, multi = t["legs"], len(t["stops"]) > 1
-    html_block(ui.section("Day by day", small=True))
-    st.markdown(chr(10).join(f"- {line}" for line in trip_details.itinerary_lines(t, place)))
-    st.caption("Flight times show when we know them; most cached prices only give the day. "
-               + " · ".join(f"{place(c)}: {nights_text(n)}" for c, n in trip_details.nights_per_city(t)))
-
-    ground = [leg for leg in legs if leg["kind"] == "ground"]
-    if ground:
-        html_block(ui.section("Train and bus", small=True))
-        st.caption(trip_details.GROUND_EXPLAINER)
-        for leg in ground:
-            st.markdown(f"- **{place(leg['from'])} → {place(leg['to'])}**: {leg.get('note') or ''}")
-
-    html_block(ui.section("Book", small=True))
-    flights = [leg for leg in legs if leg["kind"] == "flight"]
-    names = (["Book outbound", "Book return"] if len(flights) == 2 and not multi
-             else [f"Book flight {i + 1}" for i in range(len(flights))])
-    cols = st.columns(len(flights))
-    for col, name, leg in zip(cols, names, flights):
-        col.link_button(name, booking_link(leg["link"], leg["from"], leg["to"], str(leg["dep"])),
-                        use_container_width=True)
-    for city, check_in, check_out, hostelworld, booking in stay_links(t):
-        st.link_button(f"🛏️ Find a hostel in {city}", hostelworld, use_container_width=True)
-        st.caption(f"{check_in:%a %d %b} → {check_out:%a %d %b} · pick these dates on "
-                   f"Hostelworld · or [search Booking.com with the dates]({booking})")
-    st.caption("Stay costs in the plan are rough daily budgets, not hostel prices.")
-
-    html_block(ui.section("Countries on this trip", small=True))
-    info = country_info()
-    for code in t["countries"]:
-        facts = trip_details.country_facts(code, info)
-        name = f"{flag(code)} **{countries.get(code, code)}**"
-        if not facts:
-            st.markdown(f"{name}: no country info yet.")
-            continue
-        schengen = "in the Schengen area" if facts["schengen"] else "not in the Schengen area"
-        advice = (f" · [UK travel advice]({facts['advice_url']})" if facts["advice_url"] else "")
-        st.markdown(f"{name}: {schengen} · currency {facts['currency']}{advice}"
-                    + ("  " + chr(10) + facts["note"] if facts["note"] else ""))
-    st.info(trip_details.ENTRY_NOTICE + " Official sources: "
-            + " · ".join(f"[{label}]({url})" for label, url in trip_details.OFFICIAL_LINKS)
-            + ". The UK advice pages are written for British passports but also cover safety "
-              "and local laws.", icon="🛂")
-    checked = max((info[c]["last_checked"] for c in t["countries"] if c in info), default=None)
-    if checked:
-        st.caption(f"Schengen and currency last checked {checked} against the EU and ECB websites.")
-
-
-def stay_links(trip):
-    """[(city name, check_in, check_out, Hostelworld URL, Booking.com URL)] for each stop."""
-    links = []
-    for city, country, check_in, check_out in stays(trip):
-        name, country_name = place(city), countries.get(country, country)
-        links.append((name, check_in, check_out,
-                      hostel_link("hostelworld", name, country, country_name, check_in, check_out),
-                      hostel_link("booking", name, country, country_name, check_in, check_out)))
-    return links
-
+# ---------- Page ----------
 
 # ---------- Page ----------
 
@@ -459,53 +105,8 @@ except Exception:  # e.g. a damaged or old site.db
     st.error("Flight data isn't available right now. Please try again in a few minutes.")
     st.stop()
 version = info.get("exported_at", "")
-
-
-def try_budget(b):
-    st.session_state["budget"] = b
-    st.session_state["auto_plan"] = True
-    st.session_state.pop("saved", None)
-
-
-def budget_section(curve, budget):
-    """'What does more budget buy?': a small chart and buttons to re-plan at another budget."""
-    html_block(ui.section("What does more budget buy?"))
-    line = site_chart.takeaway(curve, budget)
-    if line:
-        html_block(f'<div class="ch-meta"><b>{ui.e(line)}</b></div>')
-    st.plotly_chart(site_chart.budget_chart(curve, budget, dark=THEME == "dark"),
-                    use_container_width=True, config={"displayModeBar": False})
-    st.caption("Other budgets are quick estimates from the same trips (at least this many "
-               "countries): plan with that budget to see the full plan.")
-    bigger = [b for b, _, _ in curve if b > budget][:3]
-    if bigger:
-        cols = st.columns(len(bigger))
-        for col, b in zip(cols, bigger):
-            col.button(f"Plan with €{b:,}", key=f"try_{b}", on_click=try_budget, args=(b,),
-                       use_container_width=True)
-
-
-def saved_comparison(saved, spent, plan_countries):
-    """'Saved on 8 Dec at €1,442 -> now €1,398' and what changed, for a saved plan link."""
-    change = share.price_change(saved, spent, plan_countries)
-    diff = change["diff"]
-    trend = ("cheaper" if diff < 0 else "more expensive") if diff else "the same price"
-    lines = [f"**Saved on {saved['date'].day} {saved['date']:%b} at {euros(saved['total'])} → now {euros(spent)}** "
-             + (f"({euros(abs(diff))} {trend})" if diff else "(same price)")]
-    names = lambda codes: ", ".join(f"{flag(c)} {countries.get(c, c)}" for c in codes)
-    if change["added"]:
-        lines.append(f"New in the plan: {names(change['added'])}")
-    if change["dropped"]:
-        lines.append(f"No longer in the plan: {names(change['dropped'])}")
-    if not change["added"] and not change["dropped"] and saved["countries"]:
-        lines.append("Same countries as when you saved it.")
-    lines.append("Prices are estimates and change often; the trips below use the latest data.")
-    st.info(("  " + chr(10)).join(lines), icon="🔔" if diff < 0 else "📈" if diff > 0 else "✅")
-
-
-def place(code):
-    return HOME_NAMES.get(code) or places.get(code) or code
-
+view = View(countries, places, version, THEME)
+place = view.place
 
 html_block(ui.brand_bar())
 example = ui.parse_example(info.get(f"example_{DEFAULT_HOME}"))
@@ -656,33 +257,26 @@ with plan_tab:
                                  (str(len(plan)), "trips" if len(plan) != 1 else "trip", False),
                                  (euros(result["spent"]), f"of your {euros(budget)}", False)]))
             plan_countries = [c for t in plan for c in t["countries"]]
-            count_section(args[0], plan_countries)
+            count_section(view, args[0], plan_countries)
             if st.session_state.get("saved"):
-                saved_comparison(st.session_state["saved"], result["spent"], plan_countries)
-            show_map(set(args[0]), plan)
+                saved_comparison(view, st.session_state["saved"], result["spent"], plan_countries)
+            show_map(view, set(args[0]), plan)
             ics = plan_to_ics(plan, place, lambda c: countries.get(c, c), booking_link,
                               "Separate tickets: if one flight or bus is late and you miss the "
-                              "next, nobody owes you a new ticket.", stay_links)
+                              "next, nobody owes you a new ticket.", lambda t: stay_links(view, t))
             st.download_button("📅 Add to calendar (.ics)", ics, file_name="country-hopper-plan.ics",
                                mime="text/calendar", use_container_width=True,
                                help="One event per trip, with the flights and booking links.")
-            share_card_section(set(args[0]), plan_countries, budget)
+            share_card_section(view, set(args[0]), plan_countries, budget)
             if st.session_state.get("share_url"):
-                with st.expander("🔗 Save or share this plan"):
-                    save_url = (st.session_state["share_url"] + "&" + urlencode(
-                        share.saved_params(result["spent"], plan_countries, date.today()), safe=","))
-                    st.code(save_url, language=None, wrap_lines=True)
-                    st.caption(f"Bookmark this link to check prices later: it plans again with the "
-                               f"latest flight data and shows what changed since today "
-                               f"({euros(result['spent'])}). The link holds your choices and this "
-                               "total only; nothing is stored on our server.")
+                save_link_section(st.session_state["share_url"], result["spent"], plan_countries)
             html_block(ui.section("Your trips"))
             for t in plan:
-                trip_card(t)
+                trip_card(view, t)
             st.caption(f"Remaining budget: about {euros(budget - result['spent'])}. "
                        "Every flight is a separate one-way ticket.")
             if result.get("curve"):
-                budget_section(result["curve"], int(budget))
+                budget_section(view, result["curve"], int(budget))
 
 # ---------- Tab 2: cheapest new countries ----------
 
