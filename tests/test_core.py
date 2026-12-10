@@ -305,3 +305,19 @@ def test_greedy_plan_keeps_the_start_trips():
     start = [cand(["XD"], 0, 90)]
     plan = m.greedy_plan([cand(["XA"], 0, 10), cand(["XB"], 10, 20)], settings(budget=200), start)
     assert [c["countries"] for c in plan] == [["XD"], ["XB"]]   # XA overlaps the start trip
+
+
+def test_solver_respects_an_overall_deadline_but_still_solves():
+    """optimize() gets the plan's deadline: building the model counts against it, and even
+    past it the solver gets MIN_SOLVE_SECONDS (a tiny model is solved in that time)."""
+    import time as _time
+    from types import SimpleNamespace
+    d0 = date(2027, 3, 1)
+    cands = [{"first_day": d0 + timedelta(days=10 * i), "last_day": d0 + timedelta(days=10 * i + 2),
+              "countries": [c], "total": 100} for i, c in enumerate(["AL", "ME", "MK"])]
+    args = SimpleNamespace(start=d0, gap_days=1, budget=250, max_trips=0, time_limit=30,
+                           deadline=_time.monotonic() - 5)
+    t = _time.perf_counter()
+    plan, status = m.optimize(cands, args)
+    assert _time.perf_counter() - t < 5
+    assert len(plan) == 2

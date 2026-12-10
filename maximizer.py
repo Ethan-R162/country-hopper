@@ -62,6 +62,7 @@ CANDIDATES_PER_COUNTRY = 40  # single-country trips kept per country
 MULTI_PER_SET = 3            # multi-country trips kept per set of countries
 EXTEND_PER_ROUTE = 15        # partial trips per city sequence that may go on to another country
 BUILD_SHARE = 0.6            # past this share of time_limit, stop adding 2nd/3rd countries
+MIN_SOLVE_SECONDS = 0.3      # the solver always gets at least this (the greedy plan is the fallback)
 GROUND_LABEL = "estimated train/bus price"
 # Solver threads. The website sets SOLVER_WORKERS=1 (render.yaml): a small server has one
 # (shared) core, and more threads there only fight each other and overrun the time limit.
@@ -305,12 +306,16 @@ def build_candidates(out, back, between, ground, args, daily_costs, blocked, vis
         # Every partial trip may fly home. Going on to another country is allowed only for
         # the cheapest few per city sequence ((A) or (A, B)), which keeps the search small:
         # only the cheapest few multi-country trips per set of countries are kept anyway.
+        if depth > 1 and deadline is not None and time.monotonic() > deadline:
+            break  # out of time before this round even starts (slow server)
         frontier.sort(key=lambda st: st["cost"])
-        by_route = defaultdict(list)
-        for i, st in enumerate(frontier):
-            by_route[st["route"]].append(i)
-        may_extend = {i for ids in by_route.values()
-                      for i in sorted(ids, key=lambda i: frontier[i]["cost"])[:EXTEND_PER_ROUTE]}
+        may_extend = set()
+        if depth < args.countries_per_trip:  # the last round only flies home: no need to rank
+            by_route = defaultdict(list)
+            for i, st in enumerate(frontier):
+                by_route[st["route"]].append(i)
+            may_extend = {i for ids in by_route.values()
+                          for i in sorted(ids, key=lambda i: frontier[i]["cost"])[:EXTEND_PER_ROUTE]}
         next_frontier = []
         for i, s in enumerate(frontier):
             if depth > 1 and deadline is not None and i % 100 == 0 and time.monotonic() > deadline:
@@ -485,7 +490,11 @@ def optimize(candidates, args, hint=()):
         model.add_hint(x, id(c) in hinted)
 
     solver = cp_model.CpSolver()
-    solver.parameters.max_time_in_seconds = args.time_limit
+    limit = args.time_limit
+    deadline = getattr(args, "deadline", None)  # building the model above takes time too
+    if deadline is not None:
+        limit = max(MIN_SOLVE_SECONDS, min(limit, deadline - time.monotonic()))
+    solver.parameters.max_time_in_seconds = limit
     solver.parameters.num_workers = SOLVER_WORKERS
     status = solver.solve(model)
     if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
@@ -568,7 +577,8 @@ def plan_trips(conn, visited, budget, start, end, min_nights=2, max_nights=8, ga
         # and if the solver runs out of time (slow server) we still have a plan.
         quick = greedy_plan(candidates, settings)
         left = max(0.5, time_limit - (time.monotonic() - started))
-        plan, status = optimize(candidates, SimpleNamespace(**{**vars(settings), "time_limit": left}),
+        plan, status = optimize(candidates, SimpleNamespace(**{**vars(settings), "time_limit": left,
+                                                               "deadline": started + time_limit}),
                                 quick)
         if better(quick, plan) is quick and quick != plan:
             plan, status = quick, cp_model.FEASIBLE
