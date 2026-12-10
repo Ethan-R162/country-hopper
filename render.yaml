@@ -6,7 +6,7 @@ services:
     runtime: python
     plan: free
     buildCommand: pip install -r requirements-site.txt && python patch_streamlit_head.py   # title, favicon, link-preview tags
-    startCommand: streamlit run app.py --server.port $PORT --server.address 0.0.0.0
+    startCommand: python run_site.py --server.port $PORT --server.address 0.0.0.0   # starts the site and warms it up
     autoDeploy: true
     envVars:
       - key: PYTHON_VERSION

@@ -32,7 +32,7 @@ from site_ics import plan_to_ics
 from site_map import PLANNED_COLOR, PLANNED_COLOR_DARK, VISITED_COLOR, world_map
 from fetch_data import MONTHS, USER_TZ, booking_link, price_label, upcoming_months
 from explore import cheapest_new_countries
-from maximizer import SITE_PLAN_SECONDS, last_day_of, load_legs, plan_trips
+from maximizer import SITE_PLAN_SECONDS, last_day_of, plan_trips
 from stopover_finder import POPULAR_DESTINATIONS, find_options
 from homes import DEFAULT_HOME, get_home, site_homes
 from visited import AVOID
@@ -80,14 +80,10 @@ def reference(version):
     return countries, places, info
 
 
-@st.cache_resource(ttl=3600, show_spinner=False)
 def cached_legs(origins, version):
-    """Flights from site.db, read once per home and data version and shared by all visitors
-    (reading them takes over a second on a small server). Never changed after loading."""
-    conn = db()
-    legs = load_legs(conn, 12 * 60, origins)
-    conn.close()
-    return legs
+    """Flights from site.db, read once per home and data file and shared by all visitors.
+    run_site.py usually reads them at server start, before the first visitor arrives."""
+    return site_data.legs_for(data_file(), origins)
 
 
 @st.cache_data(ttl=3600, show_spinner=False)

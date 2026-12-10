@@ -12,6 +12,7 @@ every API function refuse to run. So no user request can ever spend API quota.
 import os
 import sqlite3
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -23,6 +24,11 @@ SITE_DB_URL = os.environ.get(
 LOCAL = os.environ.get("SITE_DB_LOCAL")
 CACHE = Path(tempfile.gettempdir()) / "country_hopper_site.db"
 REFRESH_HOURS = 6
+MAX_LEG_MINUTES = 12 * 60  # the longest leg plans use, door to door
+
+_download_lock = threading.Lock()
+_legs_lock = threading.Lock()
+_legs = {}  # (db file, its mtime, origins) -> (out, back, between); see legs_for()
 
 
 class DataUnavailable(Exception):
@@ -36,6 +42,11 @@ def db_path():
             raise DataUnavailable(f"SITE_DB_LOCAL points to {LOCAL}, which doesn't exist. "
                                   "Build it with: python export_site_db.py --no-upload")
         return Path(LOCAL)
+    with _download_lock:  # the start-up warm-up and the first visitor may ask at the same time
+        return _download_if_stale()
+
+
+def _download_if_stale():
     fresh = CACHE.exists() and time.time() - CACHE.stat().st_mtime < REFRESH_HOURS * 3600
     if not fresh:
         try:
@@ -59,3 +70,21 @@ def connect(path):
 
 def meta(conn):
     return dict(conn.execute("SELECT key, value FROM meta").fetchall())
+
+
+def legs_for(path, origins):
+    """All usable flights for a home (maximizer.load_legs), read once per data file and shared
+    by every visitor and by the start-up warm-up (run_site.py). Reading them takes over a
+    second on a small server. The lists are never changed after loading."""
+    from maximizer import load_legs  # imported here: OR-Tools is slow to import
+    key = (str(path), Path(path).stat().st_mtime_ns, tuple(origins))
+    with _legs_lock:  # if the warm-up is reading them right now, wait instead of reading twice
+        if key not in _legs:
+            for old in [k for k in _legs if k[:2] != key[:2]]:  # a newer site.db: drop old legs
+                del _legs[old]
+            conn = connect(path)
+            try:
+                _legs[key] = load_legs(conn, MAX_LEG_MINUTES, origins)
+            finally:
+                conn.close()
+        return _legs[key]

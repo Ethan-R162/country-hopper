@@ -61,3 +61,13 @@ Decisions made while building, newest queue last. Appended to after each task.
 # Queue 4 (speed, sharing, data health, Berlin, CI, maintenance), started 17:19 PST 9 Dec
 ## Task 0
 - This log moved from a temporary scratchpad into docs/decisions.md so it survives.
+## Task 1: faster cold start
+- Profile of a cold first plan at 0.1 core (Render free), one step at a time: import Streamlit 6.3 s (happens before the port opens), import OR-Tools 4.8 s, project modules 0.6 s, read flights 1.2 s, first Plotly map 1.2 s, the plan itself 6.6 s (the site deadline). Downloading site.db (10.7 MB) takes ~1 s, so shrinking it wasn't worth it.
+- Fix: run_site.py starts Streamlit and, in a background thread, does the first visitor's slow work: OR-Tools and planner imports, site.db download, flights for every ready home, one map and one bar chart. Render's start command is now `python run_site.py ...` (render.yaml). If the warm-up fails, the site works as before.
+- Flights are now cached in site_data.legs_for() (one copy per site.db file, shared by the warm-up and all visitors, with a lock so they're never read twice at once). site.db downloads have a lock too.
+- Measured end to end (Playwright, phone size, server capped at 0.1 core, site.db deleted first). "Visitor waits" = page load + first plan:
+  - before: 21.8 s (and 21.8 s when the visitor arrives 30 s after the server starts)
+  - after, visitor arrives 30 s after start (the normal case after a deploy): 13.3-14.4 s, about the same as any later plan
+  - after, visitor arrives the moment the server answers (wake-up from sleep): 19.2-19.7 s; the warm-up is still running then, so the gain is small
+  - full CPU: 6.6 s → 5.6 s
+- Not done: a precomputed default plan in site.db. The form's dates start today and site.db is built once a day, so it would rarely match exactly. The free plan's sleep (~50 s wake-up) can't be fixed in code; the paid plan doesn't sleep.

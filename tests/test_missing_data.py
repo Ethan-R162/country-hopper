@@ -50,3 +50,28 @@ def test_site_download_fails_keeps_old_copy(monkeypatch, tmp_path):
     monkeypatch.setattr(site_data.requests, "get",
                         lambda *a, **k: (_ for _ in ()).throw(site_data.requests.Timeout()))
     assert site_data.db_path() == cache
+
+
+def test_legs_read_once_per_file_and_reread_after_new_data(monkeypatch, tmp_path):
+    """Flights are read once per site.db file (shared by the warm-up and all visitors)."""
+    import os
+    import sqlite3
+    calls = []
+    monkeypatch.setattr(m, "load_legs", lambda conn, minutes, origins: calls.append(origins) or ([], [], []))
+    path = tmp_path / "site.db"
+    sqlite3.connect(path).close()
+    site_data.legs_for(path, ("CPH", "MMX"))
+    site_data.legs_for(path, ["CPH", "MMX"])  # same home: no second read
+    site_data.legs_for(path, ("ARN", "NYO"))
+    assert calls == [("CPH", "MMX"), ("ARN", "NYO")]
+    st = path.stat()
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 10**9))  # a newer download
+    site_data.legs_for(path, ("CPH", "MMX"))
+    assert len(calls) == 3
+    assert len(site_data._legs) == 1  # the old file's legs were dropped
+
+
+def test_warm_up_never_raises(monkeypatch):
+    import run_site
+    monkeypatch.setattr(site_data, "db_path", lambda: (_ for _ in ()).throw(site_data.DataUnavailable("offline")))
+    run_site.warm_up()  # prints "warm-up skipped", doesn't crash the server
