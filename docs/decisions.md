@@ -71,3 +71,9 @@ Decisions made while building, newest queue last. Appended to after each task.
   - after, visitor arrives the moment the server answers (wake-up from sleep): 19.2-19.7 s; the warm-up is still running then, so the gain is small
   - full CPU: 6.6 s → 5.6 s
 - Not done: a precomputed default plan in site.db. The form's dates start today and site.db is built once a day, so it would rarely match exactly. The free plan's sleep (~50 s wake-up) can't be fixed in code; the paid plan doesn't sleep.
+## Task 2: shareable map image
+- Drawn with Pillow (already installed with Streamlit). Plotly's own image export needs a Chrome browser (kaleido), which Render's Python runtime doesn't have.
+- Card: 1080×1350 portrait (fills a phone feed on Instagram, X and Threads). Name from brand.py, "31 countries" (visited, home countries included, our ISO-code rule), "16 more planned for €1,500" (the plan's budget), map, legend with counts, site address. Light or dark follows the visitor's theme.
+- Map: Natural Earth 1:50m countries (public domain), simplified (Douglas-Peucker, ~6 km) into data/world.json (290 KB), rebuilt with make_world.py. Kosovo, Faroes, Cyprus and the micro-states are included; countries too small to see get a dot. The map shows Europe and widens to show every coloured country (e.g. the whole world if you've been to the USA and Thailand).
+- Font: Inter TTF (variable, OFL) in fonts/: Pillow can't read the site's woff2.
+- Made only when the visitor taps "Make an image of my map to share" (0.2-0.9 s locally), then shown with a download button. Kept in memory (st.cache_data) for repeat taps, never written to disk.

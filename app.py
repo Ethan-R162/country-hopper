@@ -22,6 +22,7 @@ import streamlit as st
 import brand
 import quick_visited
 import share
+import share_card
 import site_chart
 import site_style as ui
 import trip_details
@@ -100,6 +101,27 @@ def cached_plan(visited, budget, start, end, min_nights, max_nights, blocked,
                         curve_budgets=site_chart.curve_budgets(budget))
     conn.close()
     return result
+
+
+@st.cache_data(ttl=3600, show_spinner=False, max_entries=50)
+def cached_card(visited, planned, budget, theme, version):
+    """The shareable map image (PNG bytes), made on request and never stored on disk."""
+    return share_card.make_card(set(visited), set(planned), map_points(version)[0], budget, theme)
+
+
+def share_card_section(visited_codes, plan_countries, budget):
+    """A button that makes a PNG of the user's map, then shows it with a download button."""
+    key = (tuple(sorted(visited_codes)), tuple(sorted(set(plan_countries))), int(budget), THEME)
+    if st.button("🖼️ Make an image of my map to share", use_container_width=True,
+                 help="A picture of your visited and planned countries, ready to post."):
+        st.session_state["card"] = key
+    if st.session_state.get("card") == key:
+        with st.spinner("Drawing your map…"):
+            png = cached_card(*key, version)
+        st.image(png, width=360)  # full width on a phone, not huge on a laptop
+        st.download_button("⬇️ Download the image (PNG)", png, file_name="my-country-map.png",
+                           mime="image/png", use_container_width=True)
+        st.caption("Made just now for you and not saved anywhere.")
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -612,6 +634,7 @@ with plan_tab:
             st.download_button("📅 Add to calendar (.ics)", ics, file_name="country-hopper-plan.ics",
                                mime="text/calendar", use_container_width=True,
                                help="One event per trip, with the flights and booking links.")
+            share_card_section(set(args[0]), plan_countries, budget)
             if st.session_state.get("share_url"):
                 with st.expander("🔗 Save or share this plan"):
                     save_url = (st.session_state["share_url"] + "&" + urlencode(
