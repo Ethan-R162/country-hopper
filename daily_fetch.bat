@@ -24,4 +24,6 @@ rem Build site.db for the website and upload it (upload needs GITHUB_TOKEN in .e
 ".venv\Scripts\python.exe" export_site_db.py >> fetch.log 2>&1
 if errorlevel 1 set FAILED=1
 echo export exit code %errorlevel% >> fetch.log
+rem One-line data health check (coverage, stale data, outliers, failures, upload). Never fails the run.
+".venv\Scripts\python.exe" data_health.py --summary >> fetch.log 2>&1
 exit /b %FAILED%

@@ -28,3 +28,17 @@ def contact_line(contact):
     if not contact:
         return "**Contact.** Contact details coming soon."
     return f"**Contact.** {contact}"
+
+
+def coverage_note(rows, months, updated):
+    """The About section's data coverage line.
+    rows: [(home name, countries with flights)]; months: (first, last) as 'YYYY-MM'; updated: 'YYYY-MM-DD'."""
+    if not rows:
+        return ""
+    from datetime import date
+    first, last = (date.fromisoformat(m + "-01").strftime("%b %Y") for m in months)
+    homes = "; ".join(f"from {name}: flights to {n} countries" for name, n in rows)
+    homes = homes[0].upper() + homes[1:]
+    return (f"**Data coverage.** {homes}, departing {first} to {last}. Popular routes are refreshed "
+            f"daily, the rest weekly; last update {updated}. Places we have no flight prices for "
+            "don't appear in plans, so a plan can miss a country you could reach another way.")

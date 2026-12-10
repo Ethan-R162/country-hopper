@@ -28,7 +28,7 @@ import site_chart
 import site_style as ui
 import trip_details
 import site_data
-from site_about import ABOUT_TEXT, contact_line
+from site_about import ABOUT_TEXT, contact_line, coverage_note
 from hostels import hostel_link, stays
 from site_ics import plan_to_ics
 from site_map import PLANNED_COLOR, PLANNED_COLOR_DARK, VISITED_COLOR, world_map
@@ -177,6 +177,24 @@ def stopover_destinations(origins, version):
         origins)}
     conn.close()
     return [d for d in POPULAR_DESTINATIONS if d in have]
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def data_coverage(version):
+    """[(home name, countries with upcoming flights out)], (first month, last month)."""
+    conn = db()
+    rows = []
+    for home in site_homes(conn):
+        ph = ",".join("?" * len(home.airports))
+        n = conn.execute(f"""SELECT COUNT(DISTINCT p.country_code) FROM current_fares f
+                             JOIN places p ON p.code = f.destination
+                             WHERE f.origin_airport IN ({ph}) AND f.departure_at >= date('now')""",
+                         home.airports).fetchone()[0]
+        rows.append((home.name, n))
+    months = conn.execute("SELECT MIN(substr(departure_at, 1, 7)), MAX(substr(departure_at, 1, 7)) "
+                          "FROM current_fares WHERE departure_at >= date('now')").fetchone()
+    conn.close()
+    return rows, months
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -746,4 +764,7 @@ st.caption("Booking links go to Aviasales. Prices come from Aviasales (cached) a
 
 with st.expander(f"About {brand.NAME}"):
     st.markdown(ABOUT_TEXT)
+    cov_rows, cov_months = data_coverage(version)
+    if cov_rows and cov_months[0]:
+        st.markdown(coverage_note(cov_rows, cov_months, version[:10]))
     st.markdown(contact_line(os.environ.get("SITE_CONTACT", "")))
