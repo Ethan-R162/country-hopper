@@ -9,6 +9,10 @@ h home (a key from homes.py, e.g. CPH), v visited countries, b budget (€), d t
 c countries per trip, mc nights in each country (at least), dep/ret/never weekdays,
 busy up to 3 date ranges, go=1 shows the plan straight away.
 
+A *saved* plan link also records what the plan looked like that day, so opening it later can
+say what changed (prices are re-checked with the latest data; nothing is stored on the server):
+st total in € on the save day, sd the save date, sc the new countries in the plan.
+
 decode() never trusts the URL: unknown codes are dropped, numbers are clamped and
 dates kept inside the window the data covers.
 """
@@ -48,6 +52,19 @@ def encode(state):
         params["busy"] = ",".join(busy)
     params["go"] = "1"
     return params
+
+
+def saved_params(total, plan_countries, day):
+    """The extra query parameters of a "save this plan" link."""
+    return {"st": str(round(total)), "sd": f"{day:%Y-%m-%d}", "sc": ",".join(sorted(plan_countries))}
+
+
+def price_change(saved, total, plan_countries):
+    """Compare a saved plan with today's plan for the same choices.
+    Returns {"diff": € now minus then, "added": [codes], "dropped": [codes]}."""
+    now, then = set(plan_countries), set(saved["countries"])
+    return {"diff": round(total) - saved["total"], "added": sorted(now - then),
+            "dropped": sorted(then - now)}
 
 
 def decode(params, countries, first_day, last_day, homes=()):
@@ -97,5 +114,14 @@ def decode(params, countries, first_day, last_day, homes=()):
             state["blocked"] = busy
     except (ValueError, TypeError):
         pass  # a broken link: keep whatever was valid before the error
+    try:
+        if get("st") and get("sd"):
+            saved_day = date.fromisoformat(get("sd"))
+            if saved_day <= date.today():
+                state["saved"] = {"total": _clamp(int(float(get("st"))), 0, 100000), "date": saved_day,
+                                  "countries": [c for c in (get("sc") or "").upper().split(",")
+                                                if c in countries]}
+    except (ValueError, TypeError):
+        pass
     state["go"] = get("go") == "1"
     return state

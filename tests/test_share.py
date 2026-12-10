@@ -2,6 +2,7 @@
 
 from datetime import date
 
+import share
 from share import decode, encode
 
 FIRST, LAST = date(2027, 1, 1), date(2027, 5, 31)
@@ -47,3 +48,28 @@ def test_home_param():
     assert decode(params, COUNTRIES, FIRST, LAST, homes={"CPH"})["home"] == "CPH"
     assert "home" not in decode({"h": "xyz"}, COUNTRIES, FIRST, LAST, homes={"CPH"})
     assert "home" not in decode({"h": "BER"}, COUNTRIES, FIRST, LAST, homes={"CPH"})  # not offered
+
+
+def test_saved_plan_round_trip():
+    from datetime import timedelta
+    day = date.today() - timedelta(days=3)
+    params = share.saved_params(1442.4, ["FR", "AT", "HU"], day)
+    assert params == {"st": "1442", "sd": f"{day:%Y-%m-%d}", "sc": "AT,FR,HU"}
+    state = share.decode(params, {"FR", "AT", "HU", "DE"}, date(2027, 1, 1), date(2027, 5, 31))
+    assert state["saved"] == {"total": 1442, "date": day, "countries": ["AT", "FR", "HU"]}
+
+
+def test_saved_plan_never_trusts_the_url():
+    window = (date(2027, 1, 1), date(2027, 5, 31))
+    future = share.decode({"st": "100", "sd": "2999-01-01"}, {"FR"}, *window)
+    assert "saved" not in future
+    junk = share.decode({"st": "abc", "sd": "2026-01-01"}, {"FR"}, *window)
+    assert "saved" not in junk
+    odd = share.decode({"st": "100", "sd": "2026-01-01", "sc": "FR,ZZ,<b>"}, {"FR"}, *window)
+    assert odd["saved"]["countries"] == ["FR"]
+
+
+def test_price_change():
+    saved = {"total": 1442, "date": date(2026, 12, 8), "countries": ["AT", "FR", "HU"]}
+    change = share.price_change(saved, 1398.2, ["AT", "HU", "PL"])
+    assert change == {"diff": -44, "added": ["PL"], "dropped": ["FR"]}

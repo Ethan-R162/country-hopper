@@ -388,6 +388,24 @@ except Exception:  # e.g. a damaged or old site.db
 version = info.get("exported_at", "")
 
 
+def saved_comparison(saved, spent, plan_countries):
+    """'Saved on 8 Dec at €1,442 -> now €1,398' and what changed, for a saved plan link."""
+    change = share.price_change(saved, spent, plan_countries)
+    diff = change["diff"]
+    trend = ("cheaper" if diff < 0 else "more expensive") if diff else "the same price"
+    lines = [f"**Saved on {saved['date'].day} {saved['date']:%b} at {euros(saved['total'])} → now {euros(spent)}** "
+             + (f"({euros(abs(diff))} {trend})" if diff else "(same price)")]
+    names = lambda codes: ", ".join(f"{flag(c)} {countries.get(c, c)}" for c in codes)
+    if change["added"]:
+        lines.append(f"New in the plan: {names(change['added'])}")
+    if change["dropped"]:
+        lines.append(f"No longer in the plan: {names(change['dropped'])}")
+    if not change["added"] and not change["dropped"] and saved["countries"]:
+        lines.append("Same countries as when you saved it.")
+    lines.append("Prices are estimates and change often; the trips below use the latest data.")
+    st.info(("  " + chr(10)).join(lines), icon="🔔" if diff < 0 else "📈" if diff > 0 else "✅")
+
+
 def place(code):
     return HOME_NAMES.get(code) or places.get(code) or code
 
@@ -420,6 +438,8 @@ if "url_loaded" not in st.session_state:
     for i, period in enumerate(from_url.get("blocked", [])):
         st.session_state[f"blocked{i}"] = period
     st.session_state["auto_plan"] = from_url["go"]
+    if "saved" in from_url:
+        st.session_state["saved"] = from_url["saved"]
 
 if st.session_state.get("home") not in home_keys:
     st.session_state["home"] = home_keys[0]
@@ -484,6 +504,8 @@ with plan_tab:
                 blocked.append((r[0], r[1]))
 
     clicked = st.button("Plan my trips", type="primary", use_container_width=True)
+    if clicked:
+        st.session_state.pop("saved", None)  # new choices: the saved link's numbers no longer apply
     if clicked or st.session_state.pop("auto_plan", False):  # a shared link plans straight away
         if not (isinstance(window, (tuple, list)) and len(window) == 2):
             st.warning("Pick both a start and an end date.")
@@ -524,6 +546,9 @@ with plan_tab:
             html_block(ui.stats([(str(n_countries), "new countries", True),
                                  (str(len(plan)), "trips" if len(plan) != 1 else "trip", False),
                                  (euros(result["spent"]), f"of your {euros(budget)}", False)]))
+            plan_countries = [c for t in plan for c in t["countries"]]
+            if st.session_state.get("saved"):
+                saved_comparison(st.session_state["saved"], result["spent"], plan_countries)
             show_map(set(args[0]), plan)
             ics = plan_to_ics(plan, place, lambda c: countries.get(c, c), booking_link,
                               "Separate tickets: if one flight or bus is late and you miss the "
@@ -532,10 +557,14 @@ with plan_tab:
                                mime="text/calendar", use_container_width=True,
                                help="One event per trip, with the flights and booking links.")
             if st.session_state.get("share_url"):
-                with st.expander("🔗 Share or bookmark this plan"):
-                    st.code(st.session_state["share_url"], language=None, wrap_lines=True)
-                    st.caption("The link holds your choices, not the prices: opened later, it "
-                               "plans again with the latest flight data.")
+                with st.expander("🔗 Save or share this plan"):
+                    save_url = (st.session_state["share_url"] + "&" + urlencode(
+                        share.saved_params(result["spent"], plan_countries, date.today()), safe=","))
+                    st.code(save_url, language=None, wrap_lines=True)
+                    st.caption(f"Bookmark this link to check prices later: it plans again with the "
+                               f"latest flight data and shows what changed since today "
+                               f"({euros(result['spent'])}). The link holds your choices and this "
+                               "total only; nothing is stored on our server.")
             html_block(ui.section("Your trips"))
             for t in plan:
                 trip_card(t)
