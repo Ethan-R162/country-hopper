@@ -20,6 +20,7 @@ from urllib.parse import urlencode
 import streamlit as st
 
 import brand
+import quick_visited
 import share
 import site_chart
 import site_style as ui
@@ -169,6 +170,28 @@ def home_changed():
     if sorted(st.session_state.get("visited", [])) == sorted(old.countries):
         st.session_state["visited"] = sorted(new.countries)
     st.session_state["prev_home"] = new.key
+
+
+def add_region():
+    """A region shortcut: add its countries to the visited list (never removes any)."""
+    region = st.session_state.get("region_pick")
+    st.session_state["region_pick"] = None   # a shortcut, not a lasting choice
+    if not region:
+        return
+    add = quick_visited.region_codes(region, set(countries), AVOID)
+    st.session_state["visited"] = sorted(set(st.session_state.get("visited", [])) | set(add))
+    st.session_state["quick_msg"] = f"Added {region}: {len(add)} countries."
+
+
+def add_pasted():
+    """The paste box: match the names and add them to the visited list."""
+    matched, unmatched = quick_visited.match_names(st.session_state.get("pasted", ""), countries, AVOID)
+    st.session_state["visited"] = sorted(set(st.session_state.get("visited", [])) | set(matched))
+    msg = f"Added {len(matched)} {'country' if len(matched) == 1 else 'countries'}."
+    if unmatched:
+        msg += " Not recognised: " + ", ".join(unmatched[:10]) + ("…" if len(unmatched) > 10 else "")
+    st.session_state["quick_msg"] = msg
+    st.session_state["pasted"] = ""
 
 
 def set_days(depart, back):
@@ -482,6 +505,17 @@ visited = st.multiselect(
     placeholder="Type to search…",
     key="visited",
 )
+with st.expander("Add many at once: regions or a pasted list"):
+    st.caption("Tap a region to add all its countries; remove any you haven't been to above.")
+    st.pills("Add a region", list(quick_visited.REGIONS), key="region_pick", on_change=add_region,
+             label_visibility="collapsed")
+    st.text_area("Or paste country names", key="pasted", height=90,
+                 placeholder="France, Germany, Czech Republic, UK…",
+                 help="Commas, new lines or 'and' between names. Common names like UK, "
+                      "Holland or USA work too.")
+    st.button("Add these countries", on_click=add_pasted, use_container_width=True)
+    if st.session_state.get("quick_msg"):
+        st.caption(st.session_state.pop("quick_msg"))
 visited_key = tuple(sorted(set(visited) | home.countries))  # home countries always count
 
 plan_tab, cheapest_tab, stopover_tab = st.tabs(["Plan trips", "Cheapest flights", "Stopovers"])
