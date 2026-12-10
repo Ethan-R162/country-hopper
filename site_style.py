@@ -76,6 +76,12 @@ def css(theme="light"):
 .ch-empty .big {{font-size: 1.8rem; line-height: 1;}}
 .ch-empty .t {{font-weight: 650; color: {c['text']}; margin: .5rem 0 .25rem; font-size: 1.02rem;}}
 .ch-legend {{font-size: .85rem; color: {c['muted']};}}
+.ch-regions {{display: grid; gap: .55rem; margin: .3rem 0 .4rem;}}
+.ch-region .top {{display: flex; justify-content: space-between; font-size: .88rem; color: {c['text']};}}
+.ch-region .top span:last-child {{color: {c['muted']}; font-variant-numeric: tabular-nums;}}
+.ch-region .bar {{display: flex; gap: 2px; height: .5rem; border-radius: 4px; overflow: hidden;
+  background: {c['border']}; margin-top: .2rem;}}
+.ch-region .bar i {{display: block; height: 100%;}}
 .ch-legend .sw {{display: inline-block; width: .7rem; height: .7rem; border-radius: 3px;
   vertical-align: -1px; margin-right: .3rem;}}
 {on_accent_css(theme)}
@@ -117,6 +123,19 @@ def stats(items):
     boxes = "".join(f'<div class="ch-stat"><div class="n{" accent" if acc else ""}">{e(n)}</div>'
                     f'<div class="l">{e(label)}</div></div>' for n, label, acc in items)
     return f'<div class="ch-summary">{boxes}</div>'
+
+
+def region_bars(rows, visited_color, planned_color):
+    """rows: [(region, visited, planned, total)] -> one labelled bar per region:
+    visited in grey, the plan's new countries in the accent colour, the rest empty."""
+    out = []
+    for name, v, p, total in rows:
+        nums = f"{v}" + (f" + {p}" if p else "") + f" / {total}"
+        bar = (f'<i style="width:{100 * v / total:.1f}%;background:{visited_color}"></i>' if v else "")
+        bar += (f'<i style="width:{100 * p / total:.1f}%;background:{planned_color}"></i>' if p else "")
+        out.append(f'<div class="ch-region"><div class="top"><span>{e(name)}</span><span>{e(nums)}'
+                   f'</span></div><div class="bar">{bar}</div></div>')
+    return f'<div class="ch-regions">{"".join(out)}</div>'
 
 
 def trip_head(title, price, price_note="about"):

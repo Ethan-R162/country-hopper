@@ -20,6 +20,7 @@ from urllib.parse import urlencode
 import streamlit as st
 
 import brand
+import country_stats
 import quick_visited
 import share
 import share_card
@@ -107,6 +108,17 @@ def cached_plan(visited, budget, start, end, min_nights, max_nights, blocked,
 def cached_card(visited, planned, budget, theme, version):
     """The shareable map image (PNG bytes), made on request and never stored on disk."""
     return share_card.make_card(set(visited), set(planned), map_points(version)[0], budget, theme)
+
+
+def count_section(visited_codes, plan_countries):
+    """"This plan adds 16 → 18 of 250 (7%)" and, folded away, the count per region."""
+    stats = country_stats.country_stats(visited_codes, plan_countries)
+    with st.expander(country_stats.plan_line(stats) or country_stats.headline(stats)):
+        planned_color = PLANNED_COLOR_DARK if THEME == "dark" else PLANNED_COLOR
+        html_block(ui.region_bars(stats["by_region"], VISITED_COLOR, planned_color))
+        st.caption(f"Grey: visited. Teal: new in this plan. We count {stats['total']} countries: "
+                   "every ISO country code plus Kosovo, so territories like the Faroe Islands or "
+                   "Gibraltar count on their own. Regions follow the UN's M49 standard.")
 
 
 def share_card_section(visited_codes, plan_countries, budget):
@@ -535,6 +547,7 @@ with st.expander("Add many at once: regions or a pasted list"):
     if st.session_state.get("quick_msg"):
         st.caption(st.session_state.pop("quick_msg"))
 visited_key = tuple(sorted(set(visited) | home.countries))  # home countries always count
+st.caption(country_stats.headline(country_stats.country_stats(visited_key)))
 
 plan_tab, cheapest_tab, stopover_tab = st.tabs(["Plan trips", "Cheapest flights", "Stopovers"])
 
@@ -625,6 +638,7 @@ with plan_tab:
                                  (str(len(plan)), "trips" if len(plan) != 1 else "trip", False),
                                  (euros(result["spent"]), f"of your {euros(budget)}", False)]))
             plan_countries = [c for t in plan for c in t["countries"]]
+            count_section(args[0], plan_countries)
             if st.session_state.get("saved"):
                 saved_comparison(st.session_state["saved"], result["spent"], plan_countries)
             show_map(set(args[0]), plan)
