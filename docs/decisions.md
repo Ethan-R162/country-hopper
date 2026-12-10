@@ -96,3 +96,5 @@ Decisions made while building, newest queue last. Appended to after each task.
 - Like Stockholm, Berlin's 252 route calendars aren't refreshed by the daily run (that would be ~140 calls a day); only routes used by top plans are. data_health.py will list them as stale from about 17 Dec.
 - slow_cpu_check.py takes --home. Berlin at 0.1 core: 3.5 / 7.7 / 7.7 / 6.5 s (under 10 s).
 - The hero example still shows Copenhagen's plan whatever the home (it's drawn before the home is chosen); Berlin's example is in site.db for later.
+## Task 6: tests on GitHub
+- .github/workflows/tests.yml runs pytest on every push and pull request (ubuntu, Python 3.12, pip cache). No secrets: the tests need no keys or databases (checked in a clean clone without my_visited.py, .env or any .db: 96 passed). Read-only token permissions. Badge at the top of the README.

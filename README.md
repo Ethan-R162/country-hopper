@@ -1,5 +1,7 @@
 # Country Hopper (working name)
 
+[![tests](https://github.com/Ethan-R162/country-hopper/actions/workflows/tests.yml/badge.svg)](https://github.com/Ethan-R162/country-hopper/actions/workflows/tests.yml)
+
 Find the cheapest new countries to visit, including ones you can add on a stopover.
 
 ## Setup (about 20 minutes)
